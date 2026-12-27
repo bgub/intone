@@ -179,7 +179,7 @@ export interface NormalizeOptions {
   markdown?: MarkdownMode;
   /** Unset kinds keep their defaults: ssml and bracketed are preserved, the rest is plain text. */
   tags?: Partial<Record<TagKind, TagMode>>;
-  preservePatterns?: string[];
+  preservePatterns?: readonly string[];
   lexicon?: Record<string, LexiconEntry>;
   ipaFormat?: "markdown" | "ssml" | "slashes" | "raw" | (string & {});
 }
@@ -188,9 +188,9 @@ export interface ChunkOptions extends NormalizeOptions {
   /** Longest chunk; CJK syllables count as 2.5 characters. Default: 280. */
   maxChars?: number;
   /** Minimum chunk length, or a ramp per chunk. Default: 0, or [20, 60, 120] when streaming. */
-  minChars?: number | number[];
+  minChars?: number | readonly number[];
   /** Extra abbreviations that don't end a sentence. */
-  abbreviations?: string[];
+  abbreviations?: readonly string[];
 }
 
 export function normalize(text: string, options?: string | NormalizeOptions): string;

@@ -78,4 +78,4 @@ To measure chunks with your model's tokenizer instead of characters, use `chunk_
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [assets/LICENSES.md](assets/LICENSES.md) for POS tagger and language profile attributions.
+Apache-2.0. See [LICENSE](https://github.com/bgub/intone/blob/main/LICENSE) and [LICENSES.md](https://github.com/bgub/intone/blob/main/crates/intone/assets/LICENSES.md) for POS tagger and language profile attributions.

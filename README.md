@@ -197,4 +197,4 @@ cd js && npm run build && npm test
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [crates/intone/assets/LICENSES.md](crates/intone/assets/LICENSES.md) for POS tagger and language profile attributions.
+Apache-2.0. See [LICENSE](https://github.com/bgub/intone/blob/main/LICENSE) and [LICENSES.md](https://github.com/bgub/intone/blob/main/crates/intone/assets/LICENSES.md) for POS tagger and language profile attributions.

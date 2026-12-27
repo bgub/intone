@@ -58,25 +58,27 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64
+            manylinux: "2014"
           - os: ubuntu-24.04-arm
             target: aarch64
+            manylinux: "2014"
           - os: macos-14
-            target: aarch64
+            target: aarch64-apple-darwin
           - os: windows-latest
             target: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install maturin & pytest
-        run: pip install maturin pytest
-      - name: Build abi3 wheel
-        run: maturin build --release --out dist
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: ${{ matrix.manylinux || 'auto' }}
       - name: Install wheel & run pytest
         shell: bash
         run: |
-          pip install dist/*.whl
+          pip install pytest dist/*.whl
           pytest -v tests/test_python.py
