@@ -88,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: npm
-      url: https://www.npmjs.com/package/intone
+      url: https://www.npmjs.com/package/@bgub/intone
     permissions:
       contents: read
       id-token: write
@@ -113,8 +113,8 @@ jobs:
         working-directory: js
         run: |
           VER=$(node -p "require('./package.json').version")
-          if npm view "intone@${VER}" version >/dev/null 2>&1; then
-            echo "intone@${VER} is already published on npm; skipping."
+          if npm view "@bgub/intone@${VER}" version >/dev/null 2>&1; then
+            echo "@bgub/intone@${VER} is already published on npm; skipping."
           else
             npm publish --provenance --access public
           fi

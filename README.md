@@ -127,12 +127,12 @@ intone.pos_tag("She read the book yesterday.")
 ## JavaScript / TypeScript (Node & Browser WASM)
 
 ```bash
-npm install intone
+npm install @bgub/intone
 ```
 
 ```ts
 // In Node.js (auto-initialized synchronously on import)
-import { chunk, normalize, posTag, StreamChunker } from "intone";
+import { chunk, normalize, posTag, StreamChunker } from "@bgub/intone";
 
 normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en");
 normalize("Guten Morgen, es kostet 12,50 €.", "auto");
@@ -166,7 +166,7 @@ for (const ch of stream.flush()) {
 posTag("She read the book yesterday.");
 ```
 
-In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, StreamChunker, posTag } from "intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~648 KiB gzipped (`1.74 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
+In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, StreamChunker, posTag } from "@bgub/intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~648 KiB gzipped (`1.74 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
 
 ---
 

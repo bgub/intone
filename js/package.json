@@ -1,5 +1,5 @@
 {
-  "name": "intone",
+  "name": "@bgub/intone",
   "version": "0.1.0",
   "description": "Fast, zero-ML-dependency multilingual TTS text normalizer, markup/tag handler, pronunciation lexicon, sentence chunker, and compact English POS tagger (WASM)",
   "license": "Apache-2.0",
