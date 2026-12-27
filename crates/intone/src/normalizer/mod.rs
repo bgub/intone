@@ -31,7 +31,7 @@ mod vi;
 mod zh;
 
 use crate::language::{Locale, UnsupportedLanguage};
-use common::collapse_ws;
+use common::{collapse_ws, restore_final_period};
 use regex::Regex;
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -191,7 +191,7 @@ pub(crate) fn normalize_core(
         Cow::Owned(text.chars().map(ascii_decimal).collect())
     };
 
-    match locale.lang {
+    let out = match locale.lang {
         "en" => normalize_en(&s, is_known_en_word, locale.american),
         "fr" => normalize_fr(&s),
         "es" => normalize_es(&s),
@@ -218,5 +218,6 @@ pub(crate) fn normalize_core(
         "ja" => normalize_ja(&s),
         "ko" => normalize_ko(&s),
         other => unreachable!("no normalizer for {other}"),
-    }
+    };
+    restore_final_period(text, out)
 }

@@ -681,6 +681,56 @@ fn keep_sentence_period(has_dot: bool, rest: &str) -> bool {
     false
 }
 
+/// Whether `rest`, the text after an abbreviation's dot, begins a new sentence.
+fn starts_new_sentence(rest: &str) -> bool {
+    let after = rest.trim_start_matches(['"', '”', '\'']);
+    let next = after.trim_start();
+    next.is_empty()
+        || (next.len() < after.len()
+            && next
+                .trim_start_matches(['"', '“', '\'', '('])
+                .starts_with(char::is_uppercase))
+}
+
+/// Whether the dot matched at the end of `ampm` ("PM.", "p.m.") also ends the sentence.
+fn ampm_ends_sentence(ampm: &str, prefix: &str, rest: &str) -> bool {
+    let Some(body) = ampm.strip_suffix('.') else {
+        return false;
+    };
+    if rest.starts_with("..") {
+        return true; // An ellipsis, not an abbreviation dot.
+    }
+    if !body.contains('.') {
+        // "PM" isn't written with a dot, so this one is punctuation unless the sentence goes on.
+        return !rest.trim_start().starts_with(char::is_lowercase);
+    }
+    // "the 8 a.m. Zoom call"
+    const DETERMINERS: &[&str] = &[
+        "the", "a", "an", "this", "that", "each", "every", "my", "your", "our", "his", "her",
+        "its", "their",
+    ];
+    // "9 p.m. EST", "9 p.m. Pacific"
+    const ZONES: &[&str] = &[
+        "ET", "EST", "EDT", "CT", "CST", "CDT", "MT", "MST", "MDT", "PT", "PST", "PDT", "GMT",
+        "UTC", "BST", "CET", "CEST", "IST", "JST", "AEST", "AEDT", "Eastern", "Central",
+        "Mountain", "Pacific",
+    ];
+    const DAYS: &[&str] = &[
+        "Mon", "Tue", "Tues", "Wed", "Thu", "Thur", "Thurs", "Fri", "Sat", "Sun", "Monday",
+        "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    ];
+    let word = rest
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    starts_new_sentence(rest)
+        && !preceded_by_word_in(prefix, DETERMINERS)
+        && !ZONES.contains(&word)
+        && !DAYS.contains(&word)
+        && !EN_MONTHS[1..].contains(&word)
+}
+
 fn followed_by_at_time(rest: &str) -> bool {
     let trimmed = rest.trim_start();
     if trimmed.len() == rest.len() {
@@ -1183,6 +1233,9 @@ fn expand_en_title_abbrevs(s: &str) -> String {
             let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
             buf.push_str(&s[last..start]);
             buf.push_str(repl);
+            if repl == "et cetera" && starts_new_sentence(&s[end..]) {
+                buf.push('.');
+            }
             i = end;
             last = end;
             continue;
@@ -1304,6 +1357,10 @@ where
                         };
                         out.push(' ');
                         out.push_str(suf);
+                        let m = c.get(0).unwrap();
+                        if ampm_ends_sentence(ap, &s[..m.start()], &s[m.end()..]) {
+                            out.push('.');
+                        }
                     }
                     out
                 },
@@ -1323,7 +1380,13 @@ where
                     } else {
                         "P M"
                     };
-                    format!("{} {suf}", en_int_to_words(hh, "negative"))
+                    let m = c.get(0).unwrap();
+                    let dot = if ampm_ends_sentence(&c[2], &s[..m.start()], &s[m.end()..]) {
+                        "."
+                    } else {
+                        ""
+                    };
+                    format!("{} {suf}{dot}", en_int_to_words(hh, "negative"))
                 },
             )
         } else {

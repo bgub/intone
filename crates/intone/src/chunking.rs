@@ -263,8 +263,11 @@ pub(crate) fn sentence_cut_pos(
         return None;
     }
     if c == '.' {
-        let tok = last_token_before_dot(&text[span_start..end]);
-        if is_non_term_abbrev(tok)
+        let span = &text[span_start..end];
+        let tok = last_token_before_dot(span);
+        // Normalized "3 p.m." reads "three P M.", where "M" isn't someone's initial.
+        let spoken_ampm = span.ends_with(" A M.") || span.ends_with(" P M.");
+        if (is_non_term_abbrev(tok) && !spoken_ampm)
             || matches_extra_abbrev(tok, extra_abbrevs)
             || (next_is_lower && is_closable_abbrev(tok))
         {

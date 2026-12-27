@@ -68,11 +68,11 @@ fn unit_code_normalization_and_preservations() {
 fn calendar_abbreviation_and_date_normalization() {
     assert_eq!(
         norm_en("Meeting on Mon, Oct. 15, 2026 at 3:30 PM."),
-        "Meeting on Monday, October fifteenth, twenty twenty-six at three thirty P M"
+        "Meeting on Monday, October fifteenth, twenty twenty-six at three thirty P M."
     );
     assert_eq!(
         norm_en("Meeting on Mon Oct 15 at 3pm."),
-        "Meeting on Monday October fifteenth at three P M"
+        "Meeting on Monday October fifteenth at three P M."
     );
     assert_eq!(
         norm_en("Born Jan 3rd, 1998 and graduated Dec 2026."),
@@ -216,7 +216,7 @@ fn hard_text_en_fr_es_pt_de() {
     // DE
     assert_eq!(
         normalize("Der Zug fährt um 14:30 Uhr von Gleis 3 ab und braucht 2 Std. 15 Min.", "de"),
-        "Der Zug fährt um vierzehn Uhr dreißig von Gleis drei ab und braucht zwei Stunden fünfzehn Minuten"
+        "Der Zug fährt um vierzehn Uhr dreißig von Gleis drei ab und braucht zwei Stunden fünfzehn Minuten."
     );
     assert_eq!(
         normalize("Leisten Sie bis zum 15.11.2026 eine Anzahlung von 250 €, um Zimmer 201 zu reservieren.", "de"),
@@ -295,12 +295,12 @@ fn czech_issue_3_normalization() {
         cs("Dne 1. 5. 2024"),
         "Dne prvního května dva tisíce dvacet čtyři"
     );
-    assert_eq!(cs("Od 3. do 7. 6."), "Od třetího do sedmého června");
+    assert_eq!(cs("Od 3. do 7. 6."), "Od třetího do sedmého června.");
     assert_eq!(cs("V roce 1989"), "V roce devatenáct set osmdesát devět");
     assert_eq!(cs("V 90. letech"), "V devadesátých letech");
     assert_eq!(
         cs("V 1. pol. 19. stol."),
-        "V první polovině devatenáctého století"
+        "V první polovině devatenáctého století."
     );
     assert_eq!(cs("Podpora 24/7"), "Podpora dvacet čtyři sedm");
     assert_eq!(
@@ -314,7 +314,7 @@ fn czech_issue_3_normalization() {
     assert_eq!(cs("Se 40 dětmi"), "Se čtyřiceti dětmi");
     assert_eq!(cs("O 2 ženách"), "O dvou ženách");
     assert_eq!(cs("Na 1. místě"), "Na prvním místě");
-    assert_eq!(cs("Za Karla IV."), "Za Karla Čtvrtého");
+    assert_eq!(cs("Za Karla IV."), "Za Karla Čtvrtého.");
     assert_eq!(cs("2. světová válka"), "druhá světová válka");
     assert_eq!(cs("3× denně"), "třikrát denně");
     assert_eq!(cs("2,5× denně"), "dvaapůlkrát denně");
@@ -487,7 +487,7 @@ fn italian_russian_arabic_thai_normalization() {
     );
     assert_eq!(
         th("10, 11, 20, 21, 101, 33.3%, 25°C, 14:30 น."),
-        "สิบ, สิบเอ็ด, ยี่สิบ, ยี่สิบเอ็ด, หนึ่งร้อยเอ็ด, สามสิบสามจุดสามเปอร์เซ็นต์, ยี่สิบห้าองศาเซลเซียส, สิบสี่นาฬิกาสามสิบนาที"
+        "สิบ, สิบเอ็ด, ยี่สิบ, ยี่สิบเอ็ด, หนึ่งร้อยเอ็ด, สามสิบสามจุดสามเปอร์เซ็นต์, ยี่สิบห้าองศาเซลเซียส, สิบสี่นาฬิกาสามสิบนาที."
     );
     assert_eq!(th("10⁻¹² และ 3D"), "สิบยกกำลังลบสิบสอง และ 3D");
 }
@@ -668,6 +668,39 @@ fn english_date_order_follows_region() {
     assert!(!normalize("scored 12/20", "en").contains("December"));
     assert!(!normalize("card 08/27", "en").contains("August"));
     assert!(!normalize("open 24/7", "en").contains("July"));
+}
+
+/// An abbreviation's dot can also end the sentence, so expanding it must not lose the pause.
+#[test]
+fn final_periods_survive_abbreviations() {
+    for (lang, text, want) in [
+        ("en", "We leave at 3:45 PM.", "We leave at three forty-five P M."),
+        ("en", "We leave at 3 p.m.", "We leave at three P M."),
+        ("en", "He works at Acme Inc.", "He works at Acme Incorporated."),
+        ("en", "She lives in the U.S.", "She lives in the U S."),
+        ("en", "I live on Main St.", "I live on Main Street."),
+        ("en", "\"We close at 5 p.m.\"", "\"We close at five P M.\""),
+        ("de", "Äpfel usw.", "Äpfel und so weiter."),
+        ("es", "Manzanas, etc.", "Manzanas, etcétera."),
+        ("ru", "Это стоит 5 руб.", "Это стоит пять рублей."),
+        ("uk", "Це 5 грн.", "Це п'ять гривень."),
+        // Mid-text, only when a new sentence starts.
+        ("en", "Come at 3 PM. Then we eat.", "Come at three P M. Then we eat."),
+        ("en", "Come at 3 p.m. Then we eat.", "Come at three P M. Then we eat."),
+        ("en", "\"Come by 3:30 p.m.\" She left.", "\"Come by three thirty P M.\" She left."),
+        ("en", "At 3 PM... we left.", "At three P M... we left."),
+        ("en", "Bring apples, etc. We need them.", "Bring apples, et cetera. We need them."),
+        ("en", "The 8 a.m. Zoom call is off.", "The eight A M Zoom call is off."),
+        ("en", "Join us at 8 a.m. Monday at work.", "Join us at eight A M Monday at work."),
+        ("en", "It airs at 9 p.m. Pacific time.", "It airs at nine P M Pacific time."),
+        ("en", "From 9 a.m. to 5 p.m. daily", "From nine A M to five P M daily"),
+        ("en", "At 9 a.m., is it 3 p.m.?", "At nine A M, is it three P M?"),
+        // Nothing to restore.
+        ("en", "It costs $5.", "It costs five dollars."),
+        ("en", "It costs $5", "It costs five dollars"),
+    ] {
+        assert_eq!(normalize(text, lang), want, "{lang}: {text}");
+    }
 }
 
 /// Each of these sliced a string in the middle of a multi-byte character and panicked.

@@ -58,6 +58,31 @@ where
     }
 }
 
+/// Put back the final period when a rule consumed it as part of an abbreviation: the dot in
+/// "Acme Inc." also ends the sentence, but expanding to "Incorporated" drops it.
+pub(crate) fn restore_final_period(input: &str, mut out: String) -> String {
+    const QUOTES: [char; 7] = ['"', '\'', '”', '’', '“', '»', '«'];
+    let body = input.trim_end().trim_end_matches(QUOTES);
+    if !body.ends_with('.') || body.ends_with("..") {
+        return out;
+    }
+    let end = out.trim_end().trim_end_matches(QUOTES).len();
+    if out[..end].chars().next_back().is_some_and(is_word_char) {
+        out.insert(end, '.');
+    }
+    out
+}
+
+/// Letters, digits, and the combining marks that end many Indic, Thai, and Arabic words.
+fn is_word_char(c: char) -> bool {
+    use unicode_general_category::{get_general_category, GeneralCategory::*};
+    c.is_alphanumeric()
+        || matches!(
+            get_general_category(c),
+            NonspacingMark | SpacingMark | EnclosingMark
+        )
+}
+
 pub(crate) fn prev_char(s: &str, idx: usize) -> Option<char> {
     s[..idx].chars().next_back()
 }

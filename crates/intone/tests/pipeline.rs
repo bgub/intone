@@ -423,3 +423,25 @@ fn pos_tagger_rejects_invalid_bytes() {
     assert!(EnPosTagger::from_bytes(b"not-a-valid-ppos").is_err());
     assert!(EnPosTagger::from_bytes(&[]).is_err());
 }
+
+#[test]
+fn a_time_at_the_end_of_a_sentence_still_splits_chunks() {
+    let chunks = intone::chunk("The shop closes at 5 p.m. Bring your own bag.", 100, "en").unwrap();
+    let texts: Vec<_> = chunks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["The shop closes at five P M.", "Bring your own bag."]);
+
+    let config = intone::ChunkConfig {
+        min_chars: Some(vec![0]),
+        ..Default::default()
+    };
+    let mut stream = intone::StreamChunker::new(config, "en").unwrap();
+    let mut texts = Vec::new();
+    for word in "The shop closes at 5 p.m. on Friday. It opens at 9 a.m. Bring your bag.".split_inclusive(' ') {
+        texts.extend(stream.push(word).into_iter().map(|c| c.text));
+    }
+    texts.extend(stream.flush().into_iter().map(|c| c.text));
+    assert_eq!(
+        texts,
+        ["The shop closes at five P M on Friday.", "It opens at nine A M.", "Bring your bag."]
+    );
+}
