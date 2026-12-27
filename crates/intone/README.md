@@ -1,6 +1,6 @@
 # intone
 
-Fast, zero-ML-dependency, `#![forbid(unsafe_code)]` multilingual TTS text normalizer, markup/tag handler, pronunciation lexicon, sentence chunker, language detector, and compact English POS tagger.
+Fast, zero-ML-dependency, `#![forbid(unsafe_code)]` multilingual TTS text normalizer, markup/tag handler, pronunciation lexicon, sentence & streaming LLM chunker, language detector, and compact English POS tagger.
 
 Compiles cleanly to native CPU and `wasm32-unknown-unknown` with zero Python, C/C++, or ML framework dependencies.
 
@@ -19,7 +19,7 @@ Compiles cleanly to native CPU and `wasm32-unknown-unknown` with zero Python, C/
 
 ```rust
 use intone::{
-    chunk, normalize, ChunkConfig, Entry, Lexicon, Markdown, Options, StreamChunker,
+    chunk, normalize, pos::pos_tag, ChunkConfig, Entry, Lexicon, Markdown, Options, StreamChunker,
     TagMode, Tags,
 };
 
@@ -66,6 +66,8 @@ for ch in stream.flush() {
     println!("[{:?}] {}", ch.break_after, ch.text);
 }
 
+// English POS tagger (`embedded-en-pos` feature)
+assert_eq!(pos_tag("She read the book yesterday.")[1], ("read", "VBD"));
 ```
 
 To measure chunks with your model's tokenizer instead of characters, use `chunk_with(text, config, &opts, count_tokens)`.
@@ -76,4 +78,4 @@ To measure chunks with your model's tokenizer instead of characters, use `chunk_
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [assets/LICENSES.md](assets/LICENSES.md).
+Apache-2.0. See [LICENSE](LICENSE) and [assets/LICENSES.md](assets/LICENSES.md) for POS tagger and language profile attributions.

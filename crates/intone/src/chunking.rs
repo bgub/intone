@@ -408,6 +408,41 @@ fn fit<'a, E>(
     fit(text[start..].trim(), level + 1, max, count, out)
 }
 
+#[inline]
+fn is_cjk_no_space(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x303F // CJK Symbols and Punctuation (。、「」『』etc.)
+        | 0x3040..=0x30FF // Hiragana + Katakana
+        | 0x3400..=0x4DBF // CJK Ext A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0xFF01..=0xFF60 // Fullwidth ASCII punctuation (！，：；？（）etc.)
+    )
+}
+
+#[inline]
+fn is_cjk_fullwidth_punct(c: char) -> bool {
+    matches!(
+        c,
+        '。' | '！' | '？' | '，' | '、' | '；' | '：' | '」' | '』' | '）' | '】' | '》'
+    )
+}
+
+#[inline]
+fn needs_space_between(left: &str, right: &str) -> bool {
+    let Some(last) = left.chars().next_back() else {
+        return false;
+    };
+    let Some(first) = right.chars().next() else {
+        return false;
+    };
+    if is_cjk_fullwidth_punct(last) || is_cjk_fullwidth_punct(first) {
+        return false;
+    }
+    !(is_cjk_no_space(last) && is_cjk_no_space(first))
+}
+
 /// Split already-normalized text into [`Chunk`]s, measuring length with `count`.
 ///
 /// Blank lines (`\n\n`) end a paragraph; single newlines inside one are soft wraps.
@@ -435,7 +470,12 @@ pub(crate) fn split<E>(
                 continue;
             }
             if count(&cur)? < ramp_at(ramp, chunks.len()) {
-                let combined = format!("{cur} {unit}");
+                let sep = if needs_space_between(&cur, unit) {
+                    " "
+                } else {
+                    ""
+                };
+                let combined = format!("{cur}{sep}{unit}");
                 if count(&combined)? <= max {
                     cur = combined;
                     continue;
@@ -578,5 +618,21 @@ mod tests {
     fn count_errors_propagate() {
         let err = split("Hello world.", 5, &[], &[], |_| Err("boom"));
         assert_eq!(err, Err("boom"));
+    }
+
+    #[test]
+    fn cjk_sentence_merge_does_not_insert_space() {
+        let zh = split_spoken("今天天气真好。明天也要早起。", 120, &[80], &[]);
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].text, "今天天气真好。明天也要早起。");
+
+        let ja = split_spoken("こんにちは。お元気ですか。", 120, &[80], &[]);
+        assert_eq!(ja.len(), 1);
+        assert_eq!(ja[0].text, "こんにちは。お元気ですか。");
+
+        // Korean uses spaces between sentences
+        let ko = split_spoken("안녕하세요. 반갑습니다.", 120, &[80], &[]);
+        assert_eq!(ko.len(), 1);
+        assert_eq!(ko[0].text, "안녕하세요. 반갑습니다.");
     }
 }

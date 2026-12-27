@@ -165,7 +165,7 @@ for (const ch of stream.flush()) {
 posTag("She read the book yesterday.");
 ```
 
-In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, StreamChunker, posTag } from "intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~617 KiB gzipped (`1.6 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
+In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, StreamChunker, posTag } from "intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~648 KiB gzipped (`1.74 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
 
 ---
 
@@ -196,4 +196,4 @@ cd js && npm run build && npm test
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [crates/intone/assets/LICENSES.md](crates/intone/assets/LICENSES.md) for POS tagger training corpus attributions.
+Apache-2.0. See [LICENSE](LICENSE) and [crates/intone/assets/LICENSES.md](crates/intone/assets/LICENSES.md) for POS tagger and language profile attributions.

@@ -73,6 +73,15 @@ impl StreamChunker {
         self.fixed_locale.or(self.detected_locale)
     }
 
+    /// Resolve and lock the stream's language for `"auto"` until [`reset`].
+    fn resolve_locale(&mut self) -> Locale {
+        let locale = self.locale().unwrap_or_default();
+        if self.fixed_locale.is_none() {
+            self.detected_locale = Some(locale);
+        }
+        locale
+    }
+
     fn inside_open_code_fence(&self) -> bool {
         self.opts.markdown == Markdown::Strip && !self.buf.matches("```").count().is_multiple_of(2)
     }
@@ -90,15 +99,18 @@ impl StreamChunker {
             let Some((cut_byte, brk)) = self.find_safe_cut(min_target, self.emitted == 0) else {
                 break;
             };
-            let locale = self.locale();
-            if locale.is_none() && self.emitted == 0 && spoken_len(&self.buf) < MAX_DETECTION_WAIT {
+            if self.locale().is_none()
+                && self.emitted == 0
+                && spoken_len(&self.buf) < MAX_DETECTION_WAIT
+            {
                 break;
             }
+            let locale = self.resolve_locale();
             let raw_piece = self.buf[..cut_byte].to_string();
             self.buf = self.buf[cut_byte..]
                 .trim_start_matches([' ', '\t', '\r', '\n'])
                 .to_string();
-            self.emit_normalized(&raw_piece, brk, locale.unwrap_or_default(), &mut out);
+            self.emit_normalized(&raw_piece, brk, locale, &mut out);
         }
         out
     }
@@ -109,7 +121,7 @@ impl StreamChunker {
             self.buf.clear();
             return Vec::new();
         }
-        let locale = self.locale().unwrap_or_default();
+        let locale = self.resolve_locale();
         let remaining = std::mem::take(&mut self.buf);
         let chunks = split_spoken(
             &normalize_paragraphs(&remaining, locale, &self.opts),
@@ -274,5 +286,40 @@ mod tests {
         let texts: Vec<&str> = all.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["Intro sentence.", "After code."]);
         assert_eq!(all[0].break_after, BreakKind::Paragraph);
+    }
+
+    #[test]
+    fn auto_stream_locks_fallback_locale_until_reset() {
+        let mut stream = StreamChunker::new(
+            ChunkConfig {
+                max_chars: 200,
+                min_chars: Some(vec![10]),
+                ..Default::default()
+            },
+            "auto",
+        )
+        .unwrap();
+        // >80 characters with no clear language forces English fallback on chunk 1.
+        let ambiguous = "11111 22222 33333 44444 55555 66666 77777 88888 99999. 12345 67890 12345 67890 12345. ";
+        let first = stream.push(ambiguous);
+        assert!(!first.is_empty());
+        // Locked to English until reset(), so subsequent German stays English-normalized.
+        let later = [
+            stream.push("Guten Morgen, es kostet 12,50 €."),
+            stream.flush(),
+        ]
+        .concat();
+        let later_text = later.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(later_text.contains("twelve") && !later_text.contains("zwölf"), "{later_text}");
+
+        // After reset(), German is detected cleanly again.
+        stream.reset();
+        let after_reset = [
+            stream.push("Guten Morgen, es kostet 12,50 €."),
+            stream.flush(),
+        ]
+        .concat();
+        let reset_text = after_reset.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(reset_text.contains("zwölf Euro fünfzig"), "{reset_text}");
     }
 }

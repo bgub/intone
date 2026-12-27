@@ -36,16 +36,16 @@ fn cached_regex(pattern: &str) -> Result<Regex, JsValue> {
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
+enum JsLexiconField {
+    Str(String),
+    Bool(bool),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
 enum JsLexiconValue {
     Spoken(String),
-    Detailed {
-        #[serde(default)]
-        spoken: Option<String>,
-        #[serde(default)]
-        ipa: Option<String>,
-        #[serde(default, rename = "caseSensitive")]
-        case_sensitive: bool,
-    },
+    Detailed(HashMap<String, JsLexiconField>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -54,6 +54,19 @@ enum MinChars {
     One(usize),
     Ramp(Vec<usize>),
 }
+
+const KNOWN_OPTION_KEYS: &[&str] = &[
+    "lang",
+    "markdown",
+    "tags",
+    "preservePatterns",
+    "lexicon",
+    "ipaFormat",
+    "knownEnWords",
+    "maxChars",
+    "minChars",
+    "abbreviations",
+];
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +114,17 @@ fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
     if let Some(lang) = options.as_string() {
         return Ok((Options::new(lang), ChunkConfig::default()));
     }
+    let raw_keys: HashMap<String, serde::de::IgnoredAny> =
+        serde_wasm_bindgen::from_value(options.clone())
+            .map_err(|e| js_err(format!("Invalid intone options: {e}")))?;
+    for key in raw_keys.keys() {
+        if !KNOWN_OPTION_KEYS.contains(&key.as_str()) {
+            return Err(js_err(format!(
+                "Unknown intone option {key:?}; expected one of: {}",
+                KNOWN_OPTION_KEYS.join(", ")
+            )));
+        }
+    }
     let cfg: JsOptions = serde_wasm_bindgen::from_value(options)
         .map_err(|e| js_err(format!("Invalid intone options: {e}")))?;
 
@@ -129,11 +153,32 @@ fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
         for (term, raw) in lex_map {
             let entry = match raw {
                 JsLexiconValue::Spoken(spoken) => Entry::respell(spoken),
-                JsLexiconValue::Detailed {
-                    spoken,
-                    ipa,
-                    case_sensitive,
-                } => {
+                JsLexiconValue::Detailed(fields) => {
+                    let mut spoken = None;
+                    let mut ipa = None;
+                    let mut case_sensitive = false;
+                    for (k, v) in fields {
+                        match (k.as_str(), v) {
+                            ("spoken", JsLexiconField::Str(s)) => spoken = Some(s),
+                            ("ipa", JsLexiconField::Str(s)) => ipa = Some(s),
+                            ("caseSensitive", JsLexiconField::Bool(b)) => case_sensitive = b,
+                            ("spoken" | "ipa", _) => {
+                                return Err(js_err(format!(
+                                    "Lexicon entry {term:?}: {k:?} must be a string"
+                                )))
+                            }
+                            ("caseSensitive", _) => {
+                                return Err(js_err(format!(
+                                    "Lexicon entry {term:?}: \"caseSensitive\" must be a boolean"
+                                )))
+                            }
+                            (other, _) => {
+                                return Err(js_err(format!(
+                                    "Unknown lexicon field {other:?} for {term:?}; expected 'spoken', 'ipa', or 'caseSensitive'"
+                                )))
+                            }
+                        }
+                    }
                     let entry = match (spoken, ipa) {
                         (Some(spoken), None) => Entry::respell(spoken),
                         (None, Some(ipa)) => Entry::ipa(ipa),

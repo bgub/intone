@@ -112,6 +112,16 @@ test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, CJK, and cu
   });
   assert.equal(zh.length, 2);
 
+  const zhMerged = chunk("今天天气真好。明天也要早起。", {
+    lang: "zh",
+    maxChars: 120,
+    minChars: 80,
+  });
+  assert.deepEqual(
+    zhMerged.map((c) => c.text),
+    ["今天天气真好。明天也要早起。"],
+  );
+
   const legal = chunk("See Art. 5 and take q.d. Before noon. Done.", {
     lang: "en",
     maxChars: 100,
@@ -175,6 +185,10 @@ test("English POS tagger (node wrapper + fromBytes error handling)", () => {
   const tokens = tokenizeEn("Don't read the wind.");
   assert.deepEqual(tokens, ["Don't", "read", "the", "wind", "."]);
   assert.equal(tagger.tag(tokens).length, tokens.length);
+  tagger.free();
+
+  // Freeing a caller-loaded tagger must not break posTag()'s internal cache.
+  assert.deepEqual(posTag("She read the book yesterday.")[1], { token: "read", tag: "VBD" });
 
   assert.throws(() => EnPosTagger.fromBytes(new Uint8Array([1, 2, 3])));
 });
@@ -212,6 +226,9 @@ test("invalid options reject cleanly", () => {
   assert.throws(() => normalize("hi", { tags: { bracketed: "parse" } }));
   assert.throws(() => normalize("hi", { ipaFormat: "invalid" }));
   assert.throws(() => normalize("hi", { preservePatterns: ["[unclosed"] }));
+  assert.throws(() => normalize("hi", { max_chars: 100 }));
+  assert.throws(() => normalize("hi", { bogusOption: true }));
+  assert.throws(() => normalize("hi", { lexicon: { a: { spoken: "b", case_sensitive: true } } }));
 });
 
 test("web entrypoint (dist/web.mjs) initializes and runs normalize, chunk, stream, and POS tagger", async () => {
@@ -231,4 +248,23 @@ test("web entrypoint (dist/web.mjs) initializes and runs normalize, chunk, strea
     tag: "VBD",
   });
   webTagger.free();
+
+  // web.posTag retries after a failed fetch and caches by custom URL without leaking.
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => {
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 503 };
+      return { ok: true, arrayBuffer: async () => posBytes };
+    };
+    await assert.rejects(() => web.posTag("She read the book.", "https://example.test/pos.gz"), /503/);
+    const first = await web.posTag("She read the book yesterday.", "https://example.test/pos.gz");
+    const second = await web.posTag("I read books every morning.", "https://example.test/pos.gz");
+    assert.deepEqual(first[1], { token: "read", tag: "VBD" });
+    assert.deepEqual(second[1], { token: "read", tag: "VBP" });
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

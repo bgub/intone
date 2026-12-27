@@ -249,7 +249,7 @@ impl PyStreamChunker {
         max_chars = 280,
         min_chars = None,
         abbreviations = None,
-            markdown = "keep",
+        markdown = "keep",
         tags = None,
         preserve_patterns = None,
         lexicon = None,
@@ -262,7 +262,7 @@ impl PyStreamChunker {
         max_chars: usize,
         min_chars: Option<MinChars>,
         abbreviations: Option<Vec<String>>,
-            markdown: &str,
+        markdown: &str,
         tags: Option<HashMap<String, String>>,
         preserve_patterns: Option<Vec<String>>,
         lexicon: Option<&Bound<'_, PyAny>>,
@@ -271,7 +271,7 @@ impl PyStreamChunker {
     ) -> PyResult<Self> {
         let opts = build_options(
             lang,
-                markdown,
+            markdown,
             tags,
             preserve_patterns,
             lexicon,

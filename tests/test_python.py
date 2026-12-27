@@ -88,9 +88,11 @@ def test_chunking_with_break_hints_quotes_conjunctions_and_cjk():
     assert len(merged) == 1
     assert merged[0]["text"] == "Hi. How are you doing today?"
 
-    # CJK syllables count as 2.5 characters
+    # CJK syllables count as 2.5 characters, and merged sentences don't get ASCII spaces
     zh_chunks = intone.chunk("今天天气真好，我们去公园散步吧。明天也要早起去工作。", max_chars=45, lang="zh")
     assert len(zh_chunks) == 2
+    zh_merged = intone.chunk("今天天气真好。明天也要早起。", max_chars=120, min_chars=80, lang="zh")
+    assert [c["text"] for c in zh_merged] == ["今天天气真好。明天也要早起。"]
 
     # Custom domain abbreviations prevent unwanted splits
     legal = intone.chunk(

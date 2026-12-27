@@ -89,7 +89,7 @@ writeFileSync(
   ${WASM_EXPORTS},
 } from "./wasm/intone_wasm.js";
 
-let cachedTaggerPromise = null;
+let cachedTaggers = new Map();
 
 export async function loadEnPosTagger(url = new URL("../assets/en_pos.bin.gz", import.meta.url)) {
   const res = await fetch(url);
@@ -98,12 +98,16 @@ export async function loadEnPosTagger(url = new URL("../assets/en_pos.bin.gz", i
 }
 
 export async function posTag(text, url) {
-  if (!cachedTaggerPromise || url) {
-    const p = loadEnPosTagger(url);
-    if (!url) cachedTaggerPromise = p;
-    return (await p).tagText(text);
+  const key = url ? String(url) : "";
+  let promise = cachedTaggers.get(key);
+  if (!promise) {
+    promise = loadEnPosTagger(url).catch((err) => {
+      cachedTaggers.delete(key);
+      throw err;
+    });
+    cachedTaggers.set(key, promise);
   }
-  return (await cachedTaggerPromise).tagText(text);
+  return (await promise).tagText(text);
 }
 
 export {
@@ -127,16 +131,16 @@ initSync({ module: readFileSync(new URL("./wasm/intone_wasm_bg.wasm", import.met
 let cachedTagger = null;
 
 export function loadEnPosTagger() {
-  if (!cachedTagger) {
-    cachedTagger = EnPosTagger.fromBytes(
-      readFileSync(new URL("../assets/en_pos.bin.gz", import.meta.url)),
-    );
-  }
-  return cachedTagger;
+  return EnPosTagger.fromBytes(
+    readFileSync(new URL("../assets/en_pos.bin.gz", import.meta.url)),
+  );
 }
 
 export function posTag(text) {
-  return loadEnPosTagger().tagText(text);
+  if (!cachedTagger) {
+    cachedTagger = loadEnPosTagger();
+  }
+  return cachedTagger.tagText(text);
 }
 
 export {
