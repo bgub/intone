@@ -1,0 +1,17 @@
+/target
+/.venv
+/dist
+/build
+*.egg-info
+__pycache__/
+*.pyc
+.pytest_cache/
+js/pkg/
+js/dist/
+js/assets/
+js/LICENSE
+js/README.md
+js/node_modules/
+python/intone/*.so
+python/intone/*.pyd
+.DS_Store

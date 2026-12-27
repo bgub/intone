@@ -1,0 +1,60 @@
+{
+  "name": "intone",
+  "version": "0.1.0",
+  "description": "Fast, zero-ML-dependency multilingual TTS text normalizer, markup/tag handler, pronunciation lexicon, sentence chunker, and compact English POS tagger (WASM)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "author": "Ben Gubler",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bgub/intone.git",
+    "directory": "js"
+  },
+  "keywords": [
+    "tts",
+    "text-normalization",
+    "speech",
+    "nlp",
+    "pos-tagger",
+    "ipa",
+    "ssml",
+    "wasm",
+    "webassembly"
+  ],
+  "main": "./dist/node.mjs",
+  "types": "./dist/node.d.ts",
+  "exports": {
+    ".": {
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.mjs"
+      },
+      "default": {
+        "types": "./dist/web.d.ts",
+        "default": "./dist/web.mjs"
+      }
+    },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.mjs"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.mjs"
+    },
+    "./en_pos.bin.gz": "./assets/en_pos.bin.gz"
+  },
+  "files": [
+    "dist/",
+    "assets/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

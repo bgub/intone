@@ -1,0 +1,42 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "intone"
+version = "0.1.0"
+description = "Fast, zero-ML-dependency multilingual TTS text normalizer, markup/tag handler, pronunciation lexicon, sentence chunker, and compact English POS tagger"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [{ name = "Ben Gubler" }]
+keywords = ["tts", "text-normalization", "speech", "nlp", "pos-tagger", "ipa", "ssml"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Topic :: Text Processing :: Linguistic",
+]
+
+[project.scripts]
+intone = "intone.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/bgub/intone"
+Repository = "https://github.com/bgub/intone"
+
+[tool.maturin]
+manifest-path = "crates/intone-py/Cargo.toml"
+python-source = "python"
+module-name = "intone._native"
+bindings = "pyo3"
+compatibility = "manylinux2014"
+strip = true

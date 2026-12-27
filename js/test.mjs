@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  chunk,
+  createStream,
+  detectLanguage,
+  EnPosTagger,
+  isSupportedLanguage,
+  loadEnPosTagger,
+  normalize,
+  normalizerVersion,
+  posTag,
+  spokenLen,
+  stripMarkdown,
+  supportedLanguages,
+  tokenizeEn,
+} from "./dist/node.mjs";
+import * as web from "./dist/web.mjs";
+
+test("quick helpers, language detection, and inline IPA markdown stripping", () => {
+  assert.equal(supportedLanguages().length, 25);
+  assert.equal(isSupportedLanguage("en"), true);
+  assert.equal(isSupportedLanguage("xx"), false);
+  assert.ok(normalizerVersion().length > 0);
+  assert.equal(spokenLen("Hello world"), 11);
+  assert.equal(spokenLen("今天天气真好"), 15);
+
+  assert.equal(
+    normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en"),
+    "Doctor Chen arrives at three forty-five P M with twelve dollars and fifty cents.",
+  );
+  assert.equal(detectLanguage("Guten Morgen, wie geht es dir?"), "de");
+  assert.equal(
+    normalize("Guten Morgen, es kostet 12,50 €.", "auto"),
+    "Guten Morgen, es kostet zwölf Euro fünfzig.",
+  );
+  assert.equal(stripMarkdown("Use **bold** and [docs](https://example.com)"), "Use bold and docs");
+  assert.equal(
+    stripMarkdown("Say **Pokka** [Pokka](/pˈoʊkə/) from [guide](/docs/guide/)"),
+    "Say Pokka [Pokka](/pˈoʊkə/) from guide",
+  );
+});
+
+test("functional pipeline with tags, lexicon, variety, preservePatterns, and knownEnWords", () => {
+  const opts = {
+    lang: "en",
+    markdown: "strip",
+    tags: { bracketed: "preserve", ssml: "preserve", parenthesized: "strip" },
+    lexicon: {
+      kubectl: "kube control",
+      API: { spoken: "A P I", caseSensitive: true },
+      Pokka: { ipa: "pˈoʊkə", caseSensitive: true },
+    },
+    ipaFormat: "markdown",
+  };
+
+  assert.equal(
+    normalize(
+      'Run **KUBECTL** API with Pokka [laughs] <break time="500ms"/> for $5 (sighs)!',
+      opts,
+    ),
+    'Run kube control A P I with [Pokka](/pˈoʊkə/) [laughs] <break time="500ms"/> for five dollars!',
+  );
+
+  assert.equal(
+    normalize("HELLO {{USER_42}}, temperature is 10⁻¹².", {
+      lang: "en",
+      variety: "en-GB",
+      preservePatterns: ["\\{\\{[^}]+\\}\\}"],
+      knownEnWords: ["hello"],
+    }),
+    "HELLO {{USER_42}}, temperature is ten to the minus twelve.",
+  );
+});
+
+test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJK, and custom abbreviations", () => {
+  const chunks = chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", { lang: "en", maxChars: 40 });
+  assert.deepEqual(chunks, [
+    { text: "Doctor Chen arrived at five dollars.", breakAfter: "paragraph" },
+    { text: "Next paragraph.", breakAfter: "none" },
+  ]);
+
+  const dialogue = chunk('"Wait!" she shouted. "Come in."', { lang: "en", maxChars: 100 });
+  assert.deepEqual(
+    dialogue.map((c) => c.text),
+    ['"Wait!" she shouted.', '"Come in."'],
+  );
+
+  const conj = chunk(
+    "The engineering team built a brand new system and shipped it to every customer.",
+    { lang: "en", maxChars: 55 },
+  );
+  assert.deepEqual(
+    conj.map((c) => c.text),
+    ["The engineering team built a brand new system", "and shipped it to every customer."],
+  );
+
+  const merged = chunk("Hi. How are you doing today?", {
+    lang: "en",
+    maxChars: 60,
+    minChars: 15,
+  });
+  assert.deepEqual(
+    merged.map((c) => c.text),
+    ["Hi. How are you doing today?"],
+  );
+
+  const zh = chunk("今天天气真好，我们去公园散步吧。明天也要早起去工作。", {
+    lang: "zh",
+    maxChars: 45,
+    weighted: true,
+  });
+  assert.equal(zh.length, 2);
+
+  const legal = chunk("See Art. 5 and take q.d. Before noon. Done.", {
+    lang: "en",
+    maxChars: 100,
+    abbreviations: ["Art.", "q.d."],
+  });
+  assert.deepEqual(
+    legal.map((c) => c.text),
+    ["See Art. five and take q.d. Before noon.", "Done."],
+  );
+});
+
+test("incremental streaming chunker with schedule, reset, auto-lang, and abbreviations", () => {
+  const stream = createStream({
+    lang: "en",
+    markdown: "strip",
+    schedule: [15, 45, 90],
+    maxChars: 180,
+  });
+  const emitted = [];
+  for (const d of [
+    "Hello **Dr.",
+    " Chen**, ",
+    "your order is $12.50. ",
+    "It arrives at 3:45 PM. ",
+    '"Wait!" ',
+    "she said. ",
+    "See you soon!",
+  ]) {
+    emitted.push(...stream.push(d));
+  }
+  emitted.push(...stream.flush());
+  assert.deepEqual(emitted[0], { text: "Hello Doctor Chen,", breakAfter: "clause" });
+  assert.ok(emitted[1].text.length >= 45, JSON.stringify(emitted));
+  const joined = emitted.map((c) => c.text).join(" ");
+  assert.ok(joined.includes("twelve dollars and fifty cents"), joined);
+  assert.ok(joined.includes('"Wait!" she said.'), joined);
+  stream.free();
+
+  const autoStream = createStream({
+    lang: "auto",
+    schedule: [5, 60],
+    abbreviations: ["Art."],
+  });
+  const de = [...autoStream.push("Guten Morgen, es kostet 12,50 €. "), ...autoStream.flush()];
+  assert.ok(de.map((c) => c.text).join(" ").includes("zwölf Euro fünfzig"));
+
+  autoStream.reset();
+  const en = [...autoStream.push("See Art. 5 for details. Next sentence."), ...autoStream.flush()];
+  assert.deepEqual(
+    en.map((c) => c.text),
+    ["See Art. five for details.", "Next sentence."],
+  );
+  autoStream.free();
+});
+
+test("English POS tagger (node wrapper + fromBytes error handling)", () => {
+  const tagged = posTag("She read the book yesterday.");
+  assert.deepEqual(tagged[1], { token: "read", tag: "VBD" });
+
+  const tagger = loadEnPosTagger();
+  const tokens = tokenizeEn("Don't read the wind.");
+  assert.deepEqual(tokens, ["Don't", "read", "the", "wind", "."]);
+  assert.equal(tagger.tag(tokens).length, tokens.length);
+
+  assert.throws(() => EnPosTagger.fromBytes(new Uint8Array([1, 2, 3])));
+});
+
+test("invalid options reject cleanly", () => {
+  assert.throws(() => normalize("hi", { markdown: "bogus" }));
+  assert.throws(() => normalize("hi", { tags: { unknown: "strip" } }));
+  assert.throws(() => normalize("hi", { tags: { bracketed: "parse" } }));
+  assert.throws(() => normalize("hi", { ipaFormat: "invalid" }));
+  assert.throws(() => normalize("hi", { preservePatterns: ["[unclosed"] }));
+});
+
+test("web entrypoint (dist/web.mjs) initializes and runs normalize, chunk, stream, and POS tagger", async () => {
+  const wasmBytes = readFileSync(new URL("./dist/wasm/intone_wasm_bg.wasm", import.meta.url));
+  await web.default({ module_or_path: wasmBytes });
+
+  assert.equal(web.normalize("Dr. Chen paid $5.", "en"), "Doctor Chen paid five dollars.");
+  assert.deepEqual(web.chunk("See Art. 5. Done.", { lang: "en", abbreviations: ["Art."] }), [
+    { text: "See Art. five.", breakAfter: "sentence" },
+    { text: "Done.", breakAfter: "none" },
+  ]);
+
+  const posBytes = readFileSync(new URL("./assets/en_pos.bin.gz", import.meta.url));
+  const webTagger = web.EnPosTagger.fromBytes(new Uint8Array(posBytes));
+  assert.deepEqual(webTagger.tagText("She read the book yesterday.")[1], {
+    token: "read",
+    tag: "VBD",
+  });
+  webTagger.free();
+});

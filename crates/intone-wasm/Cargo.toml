@@ -1,0 +1,21 @@
+[package]
+name = "intone-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "WebAssembly bindings for intone (multilingual TTS text normalizer & English POS tagger)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+embedded-en-pos = ["intone/embedded-en-pos"]
+
+[dependencies]
+intone = { path = "../intone" }
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "perf"] }
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+wasm-bindgen = "=0.2.129"

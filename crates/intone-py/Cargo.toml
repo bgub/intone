@@ -1,0 +1,16 @@
+[package]
+name = "intone-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Python bindings for intone (multilingual TTS text normalizer & English POS tagger)"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+intone = { path = "../intone", features = ["embedded-en-pos"] }
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py39"] }
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "perf"] }
