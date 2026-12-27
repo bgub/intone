@@ -26,9 +26,6 @@ classifiers = [
     "Topic :: Text Processing :: Linguistic",
 ]
 
-[project.scripts]
-intone = "intone.cli:main"
-
 [project.urls]
 Homepage = "https://github.com/bgub/intone"
 Repository = "https://github.com/bgub/intone"

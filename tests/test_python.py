@@ -1,12 +1,6 @@
-import io
-import json
-import subprocess
-import sys
-
 import pytest
 
 import intone
-from intone import cli as intone_cli
 
 
 def test_quick_functions():
@@ -198,61 +192,3 @@ def test_min_chars_accepts_number_or_ramp():
     assert len(texts(None)) == 6
     assert texts(18) == ["One. Two. Three.", "Four. Five. Six."]
     assert texts([1, 10]) == ["One.", "Two. Three.", "Four. Five.", "Six."]
-
-
-def test_python_cli_modes_and_errors(capsys, monkeypatch):
-    rc = intone_cli.main(
-        [
-            "-m",
-            "-t",
-            "bracketed:preserve",
-            "--ipa",
-            "Pokka=pˈoʊkə",
-            "Run **Pokka** [laughs] for $5.",
-        ]
-    )
-    assert rc == 0
-    assert capsys.readouterr().out.strip() == "Run [Pokka](/pˈoʊkə/) [laughs] for five dollars."
-
-    monkeypatch.setattr(sys, "stdin", io.StringIO("See Art. 5. Next sentence.\n"))
-    rc = intone_cli.main(["--chunk", "--abbrev", "Art.", "--json"])
-    assert rc == 0
-    assert json.loads(capsys.readouterr().out) == [
-        {"text": "See Art. five.", "break_after": "sentence"},
-        {"text": "Next sentence.", "break_after": "none"},
-    ]
-
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO("Hello **Dr. Chen**, your order is $12.50.\nNext line here!\n"),
-    )
-    rc = intone_cli.main(["-m", "--stream", "--min-chars", "15,60", "--json"])
-    assert rc == 0
-    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert lines[0] == {"text": "Hello Doctor Chen,", "break_after": "clause"}
-    assert "twelve dollars and fifty cents" in lines[1]["text"]
-
-    rc = intone_cli.main(["--pos", "--json", "She read the book yesterday."])
-    assert rc == 0
-    pos = json.loads(capsys.readouterr().out)
-    assert pos[1] == {"token": "read", "tag": "VBD"}
-
-    rc = intone_cli.main(["--detect", "--json", "Guten Morgen, wie geht es dir?"])
-    assert rc == 0
-    assert json.loads(capsys.readouterr().out) == {"lang": "de"}
-
-    # Invalid argument values return exit code 2
-    assert intone_cli.main(["--tags", "missing-colon", "hi"]) == 2
-    assert intone_cli.main(["--ipa-format", "bogus", "hi"]) == 2
-    assert intone_cli.main(["--lang", "english", "hi"]) == 2
-    assert intone_cli.main(["--chunk", "--min-chars", "1,x", "hi"]) == 2
-
-    # Subprocess smoke via `python -m intone.cli`
-    proc = subprocess.run(
-        [sys.executable, "-m", "intone.cli", "-l", "en-GB", "10⁻¹²"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert proc.stdout.strip() == "ten to the minus twelve"

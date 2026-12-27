@@ -19,16 +19,13 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Test default workspace (core + CLI)
-        run: cargo test
       - name: Test core crate (default features, no embedded POS)
         run: cargo test -p intone
       - name: Test core crate (all features + doctests)
         run: cargo test -p intone --all-features
-      - name: Clippy core, cli & wasm crates
+      - name: Clippy core & wasm crates
         run: |
           cargo clippy -p intone --all-targets --all-features -- -D warnings
-          cargo clippy -p intone-cli --all-targets -- -D warnings
           cargo clippy -p intone-wasm --target wasm32-unknown-unknown --all-features -- -D warnings
       - name: Dry-run crates.io package
         run: cargo package -p intone --all-features --allow-dirty
@@ -78,10 +75,8 @@ jobs:
         run: pip install maturin pytest
       - name: Build abi3 wheel
         run: maturin build --release --out dist
-      - name: Install wheel & run pytest + CLI smoke
+      - name: Install wheel & run pytest
         shell: bash
         run: |
           pip install dist/*.whl
           pytest -v tests/test_python.py
-          intone --version
-          intone -l en 'Dr. Chen paid $5.' | grep -q "Doctor Chen paid five dollars."

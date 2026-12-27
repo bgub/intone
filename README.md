@@ -167,19 +167,6 @@ posTag("She read the book yesterday.");
 
 In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, StreamChunker, posTag } from "intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~617 KiB gzipped (`1.6 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
 
-## CLI
-
-Both the Rust binary (`cargo install intone-cli`) and the Python package (`pip install intone`) provide the `intone` CLI:
-
-```bash
-echo "Dr. Chen paid $12.50 at 3:45 PM." | intone -l en
-intone -m --ipa Pokka=pˈoʊkə "Run **Pokka** [laughs] for $5."
-echo "See Art. 5. Next sentence." | intone --chunk --abbrev Art. --json
-intone --pos "She read the book yesterday."
-intone --detect "Guten Morgen, wie geht es dir?"
-cat stream.txt | intone -m --stream --min-chars 20,60,120 --json
-```
-
 ---
 
 ## Supported Languages (25)
