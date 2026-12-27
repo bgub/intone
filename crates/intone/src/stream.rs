@@ -1,111 +1,85 @@
 //! Incremental LLM-to-TTS streaming chunker (`StreamChunker`).
 //!
-//! Accepts streamed text deltas (`push`) and uses a multi-step minimum-length `schedule`
-//! (default `[20, 60, 120]`) to flush chunk 1 quickly at the first safe clause/sentence for low
-//! time-to-first-audio (TTFA), then ramp up to larger multi-sentence chunks while earlier audio
-//! plays out loud — protecting open Markdown fences, tags, abbreviations, and quote attributions.
+//! Accepts streamed text deltas (`push`) and uses the `min_chars` ramp (default `[20, 60, 120]`)
+//! to flush chunk 1 at the first safe clause or sentence for low time-to-first-audio, then build
+//! larger multi-sentence chunks while earlier audio plays — protecting open Markdown fences,
+//! tags, abbreviations, and quote attributions.
 
 use crate::chunking::{
-    is_clause_boundary, sentence_cut_pos, spoken_len, trailing_break, BreakKind, Chunk,
-    ChunkConfig, MarkupTracker,
+    is_clause_boundary, ramp_at, sentence_cut_pos, spoken_len, split_spoken, trailing_break,
+    BreakKind, Chunk, ChunkConfig, MarkupTracker,
 };
-use crate::language::detect as detect_language;
+use crate::language::{Locale, UnsupportedLanguage};
 use crate::markup::Markdown;
-use crate::pipeline::{chunk, normalize, IntoOptions, Options};
+use crate::pipeline::{normalize_as, normalize_paragraphs, IntoOptions, Options};
 
-/// Configuration for [`StreamChunker`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StreamConfig {
-    /// Maximum length per emitted chunk (default `280`).
-    pub max_chars: usize,
-    /// Multi-step minimum-length ramp for chunks `0, 1, 2, ...` (default `vec![20, 60, 120]`).
-    ///
-    /// Chunk `k` waits until at least `schedule[k.min(schedule.len() - 1)]` characters/units
-    /// accumulate before cutting at the next safe boundary (clause or sentence for chunk 0;
-    /// sentence or paragraph for chunks `1+`). An empty schedule means `0` (flush at every sentence).
-    pub schedule: Vec<usize>,
-    /// Weight CJK/Hangul syllables at 2.5× Latin chars ([`spoken_len`]) when measuring budgets.
-    pub weighted: bool,
-    /// Optional domain-specific abbreviations (e.g. `["Art.", "q.d.", "ст."]`) that will not
-    /// trigger sentence splits when followed by a period. Default: empty.
-    pub abbreviations: Vec<String>,
-}
+const DEFAULT_RAMP: &[usize] = &[20, 60, 120];
 
-impl Default for StreamConfig {
-    fn default() -> Self {
-        Self {
-            max_chars: 280,
-            schedule: vec![20, 60, 120],
-            weighted: false,
-            abbreviations: Vec::new(),
-        }
-    }
-}
+/// With `"auto"`, hold back the first chunk until the language is clear or this much text is in.
+const MAX_DETECTION_WAIT: usize = 80;
 
 /// Stateful incremental normalizer & chunker for streaming LLM token deltas into TTS.
 #[derive(Debug, Clone)]
 pub struct StreamChunker {
     opts: Options,
-    cfg: StreamConfig,
+    max_chars: usize,
+    ramp: Vec<usize>,
+    abbreviations: Vec<String>,
+    /// `None` when detecting the language (`"auto"`).
+    fixed_locale: Option<Locale>,
+    detected_locale: Option<Locale>,
     buf: String,
     emitted: usize,
-    locked_lang: Option<String>,
 }
 
 impl StreamChunker {
-    /// Create a [`StreamChunker`] with default [`StreamConfig`] (`schedule = [20, 60, 120]`,
-    /// `max_chars = 280`).
-    pub fn new<'a>(options: impl IntoOptions<'a>) -> Self {
-        Self::with_config(StreamConfig::default(), options)
-    }
-
-    /// Create a [`StreamChunker`] with explicit [`StreamConfig`] and normalization [`Options`].
-    pub fn with_config<'a>(config: StreamConfig, options: impl IntoOptions<'a>) -> Self {
-        Self {
-            opts: options.into_options().into_owned(),
-            cfg: config,
+    /// Pass either a number (`max_chars`) or a [`ChunkConfig`], and a language or [`Options`].
+    ///
+    /// With `"auto"`, the first chunk waits until the text makes the language clear (or about 80
+    /// characters are in), and that language is kept until [`reset`]. Until it is clear, text is
+    /// read as English.
+    ///
+    /// [`reset`]: Self::reset
+    pub fn new<'a>(
+        config: impl Into<ChunkConfig>,
+        options: impl IntoOptions<'a>,
+    ) -> Result<Self, UnsupportedLanguage> {
+        let cfg = config.into();
+        let opts = options.into_options().into_owned();
+        Ok(Self {
+            fixed_locale: Locale::parse(&opts.lang)?,
+            detected_locale: None,
+            opts,
+            max_chars: cfg.max_chars,
+            ramp: cfg.min_chars.unwrap_or_else(|| DEFAULT_RAMP.to_vec()),
+            abbreviations: cfg.abbreviations,
             buf: String::new(),
             emitted: 0,
-            locked_lang: None,
-        }
+        })
     }
 
-    /// Reset internal buffer and state (reusing configuration).
+    /// Discard buffered text and start a new stream with the same configuration.
     pub fn reset(&mut self) {
         self.buf.clear();
         self.emitted = 0;
-        self.locked_lang = None;
+        self.detected_locale = None;
     }
 
-    fn min_target_for_next(&self) -> usize {
-        self.cfg
-            .schedule
-            .get(self.emitted)
-            .or_else(|| self.cfg.schedule.last())
-            .copied()
-            .unwrap_or(0)
-            .min(self.cfg.max_chars)
-    }
-
-    fn measure(&self, s: &str) -> usize {
-        if self.cfg.weighted {
-            spoken_len(s)
-        } else {
-            s.chars().count()
+    /// The stream's language, or `None` if the buffered text doesn't settle it yet.
+    fn locale(&mut self) -> Option<Locale> {
+        if self.fixed_locale.or(self.detected_locale).is_none() {
+            self.detected_locale = Locale::detect(&self.buf);
         }
+        self.fixed_locale.or(self.detected_locale)
     }
 
-    fn effective_opts(&mut self, sample: &str) -> Options {
-        let mut o = self.opts.clone();
-        if o.lang.eq_ignore_ascii_case("auto") {
-            if self.locked_lang.is_none() {
-                self.locked_lang = detect_language(sample).map(str::to_string);
-            }
-            if let Some(ref lang) = self.locked_lang {
-                o.lang = lang.clone();
-            }
+    /// Resolve and lock the stream's language for `"auto"` until [`reset`].
+    fn resolve_locale(&mut self) -> Locale {
+        let locale = self.locale().unwrap_or_default();
+        if self.fixed_locale.is_none() {
+            self.detected_locale = Some(locale);
         }
-        o
+        locale
     }
 
     fn inside_open_code_fence(&self) -> bool {
@@ -121,15 +95,23 @@ impl StreamChunker {
 
         let mut out = Vec::new();
         while !self.buf.is_empty() && !self.inside_open_code_fence() {
-            let min_target = self.min_target_for_next();
+            let min_target = ramp_at(&self.ramp, self.emitted).min(self.max_chars);
             let Some((cut_byte, brk)) = self.find_safe_cut(min_target, self.emitted == 0) else {
                 break;
             };
+            if self.opts.expand
+                && self.locale().is_none()
+                && self.emitted == 0
+                && spoken_len(&self.buf) < MAX_DETECTION_WAIT
+            {
+                break;
+            }
+            let locale = self.resolve_locale();
             let raw_piece = self.buf[..cut_byte].to_string();
             self.buf = self.buf[cut_byte..]
                 .trim_start_matches([' ', '\t', '\r', '\n'])
                 .to_string();
-            self.emit_normalized(&raw_piece, brk, &mut out);
+            self.emit_normalized(&raw_piece, brk, locale, &mut out);
         }
         out
     }
@@ -140,60 +122,48 @@ impl StreamChunker {
             self.buf.clear();
             return Vec::new();
         }
+        let locale = self.resolve_locale();
         let remaining = std::mem::take(&mut self.buf);
-        let opts = self.effective_opts(&remaining);
-        let chunks = chunk(
-            &remaining,
-            ChunkConfig {
-                max_chars: self.cfg.max_chars,
-                min_chars: self.min_target_for_next(),
-                by_sentence: true,
-                weighted: self.cfg.weighted,
-                abbreviations: self.cfg.abbreviations.clone(),
-            },
-            &opts,
+        let chunks = split_spoken(
+            &normalize_paragraphs(&remaining, locale, &self.opts),
+            self.max_chars,
+            // Continue the ramp where `push` left off
+            &self.ramp[self.emitted.min(self.ramp.len().saturating_sub(1))..],
+            &self.abbreviations,
         );
         self.emitted += chunks.len();
         chunks
     }
 
-    fn emit_normalized(&mut self, raw: &str, brk: BreakKind, out: &mut Vec<Chunk>) {
-        let opts = self.effective_opts(raw);
-        let norm = normalize(raw, &opts);
+    fn emit_normalized(
+        &mut self,
+        raw: &str,
+        brk: BreakKind,
+        locale: Locale,
+        out: &mut Vec<Chunk>,
+    ) {
+        let norm = normalize_as(raw, locale, &self.opts);
         if norm.is_empty() {
             return;
         }
-        if self.measure(&norm) <= self.cfg.max_chars {
-            let break_after = if brk == BreakKind::Paragraph {
-                BreakKind::Paragraph
-            } else {
-                trailing_break(&norm, brk)
-            };
-            self.emitted += 1;
-            out.push(Chunk {
+        // Expanding numbers can push a piece past the limit. Split the normalized text as is:
+        // normalizing it again would rewrite preserved tags and rendered IPA.
+        let mut chunks = if spoken_len(&norm) <= self.max_chars {
+            vec![Chunk {
                 text: norm,
-                break_after,
-            });
-            return;
+                break_after: brk,
+            }]
+        } else {
+            split_spoken(&norm, self.max_chars, &[], &self.abbreviations)
+        };
+        if let Some(last) = chunks.last_mut() {
+            last.break_after = match brk {
+                BreakKind::Paragraph => brk,
+                _ => trailing_break(&last.text, brk),
+            };
         }
-        let mut sub = chunk(
-            &norm,
-            ChunkConfig {
-                max_chars: self.cfg.max_chars,
-                min_chars: 0,
-                by_sentence: true,
-                weighted: self.cfg.weighted,
-                abbreviations: self.cfg.abbreviations.clone(),
-            },
-            Options::new(opts.lang),
-        );
-        if brk == BreakKind::Paragraph {
-            if let Some(last) = sub.last_mut() {
-                last.break_after = BreakKind::Paragraph;
-            }
-        }
-        self.emitted += sub.len();
-        out.extend(sub);
+        self.emitted += chunks.len();
+        out.append(&mut chunks);
     }
 
     /// Single-pass scan for the earliest safe cut point (blank-line paragraph, sentence, or
@@ -227,22 +197,22 @@ impl StreamChunker {
             }
             if is_clause_boundary(c, rest) {
                 last_clause = Some(end);
-                if allow_clause && !rest.trim().is_empty() && self.measure(s[..end].trim()) >= min_target {
+                if allow_clause && !rest.trim().is_empty() && spoken_len(s[..end].trim()) >= min_target {
                     return Some((end, BreakKind::Clause));
                 }
             }
             if let Some(cut_pos) =
-                sentence_cut_pos(s, 0, end, c, true, &self.cfg.abbreviations)
+                sentence_cut_pos(s, 0, end, c, true, &self.abbreviations)
             {
-                if self.measure(s[..cut_pos].trim()) >= min_target {
+                if spoken_len(s[..cut_pos].trim()) >= min_target {
                     return Some((cut_pos, BreakKind::Sentence));
                 }
             }
         }
 
-        if self.measure(s.trim()) > self.cfg.max_chars {
+        if spoken_len(s.trim()) > self.max_chars {
             if let Some(pos) = last_clause {
-                if self.measure(s[..pos].trim()) >= min_target.min(self.cfg.max_chars / 2) {
+                if spoken_len(s[..pos].trim()) >= min_target.min(self.max_chars / 2) {
                     return Some((pos, BreakKind::Clause));
                 }
             }
@@ -264,15 +234,15 @@ mod tests {
             markdown: Markdown::Strip,
             ..Options::new("en")
         };
-        let mut stream = StreamChunker::with_config(
-            StreamConfig {
+        let mut stream = StreamChunker::new(
+            ChunkConfig {
                 max_chars: 180,
-                schedule: vec![15, 45, 90],
-                weighted: false,
-                abbreviations: Vec::new(),
+                min_chars: Some(vec![15, 45, 90]),
+                ..Default::default()
             },
             &opts,
-        );
+        )
+        .unwrap();
 
         let deltas = [
             "Hello **Dr.",
@@ -310,12 +280,47 @@ mod tests {
             markdown: Markdown::Strip,
             ..Options::new("en")
         };
-        let mut stream = StreamChunker::new(&opts);
+        let mut stream = StreamChunker::new(280, &opts).unwrap();
         assert!(stream.push("Intro sentence.\n\n```rust\nlet x = 1;").is_empty());
         let mut all = stream.push("\n```\n\nAfter code.");
         all.extend(stream.flush());
         let texts: Vec<&str> = all.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["Intro sentence.", "After code."]);
         assert_eq!(all[0].break_after, BreakKind::Paragraph);
+    }
+
+    #[test]
+    fn auto_stream_locks_fallback_locale_until_reset() {
+        let mut stream = StreamChunker::new(
+            ChunkConfig {
+                max_chars: 200,
+                min_chars: Some(vec![10]),
+                ..Default::default()
+            },
+            "auto",
+        )
+        .unwrap();
+        // >80 characters with no clear language forces English fallback on chunk 1.
+        let ambiguous = "11111 22222 33333 44444 55555 66666 77777 88888 99999. 12345 67890 12345 67890 12345. ";
+        let first = stream.push(ambiguous);
+        assert!(!first.is_empty());
+        // Locked to English until reset(), so subsequent German stays English-normalized.
+        let later = [
+            stream.push("Guten Morgen, es kostet 12,50 €."),
+            stream.flush(),
+        ]
+        .concat();
+        let later_text = later.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(later_text.contains("twelve") && !later_text.contains("zwölf"), "{later_text}");
+
+        // After reset(), German is detected cleanly again.
+        stream.reset();
+        let after_reset = [
+            stream.push("Guten Morgen, es kostet 12,50 €."),
+            stream.flush(),
+        ]
+        .concat();
+        let reset_text = after_reset.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(reset_text.contains("zwölf Euro fünfzig"), "{reset_text}");
     }
 }

@@ -1,14 +1,10 @@
 [workspace]
 members = [
     "crates/intone",
-    "crates/intone-cli",
     "crates/intone-py",
     "crates/intone-wasm",
 ]
-default-members = [
-    "crates/intone",
-    "crates/intone-cli",
-]
+default-members = ["crates/intone"]
 resolver = "2"
 
 [workspace.package]

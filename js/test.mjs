@@ -3,15 +3,14 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   chunk,
-  createStream,
   detectLanguage,
   EnPosTagger,
   isSupportedLanguage,
   loadEnPosTagger,
   normalize,
-  normalizerVersion,
   posTag,
   spokenLen,
+  StreamChunker,
   stripMarkdown,
   supportedLanguages,
   tokenizeEn,
@@ -22,7 +21,6 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
   assert.equal(supportedLanguages().length, 25);
   assert.equal(isSupportedLanguage("en"), true);
   assert.equal(isSupportedLanguage("xx"), false);
-  assert.ok(normalizerVersion().length > 0);
   assert.equal(spokenLen("Hello world"), 11);
   assert.equal(spokenLen("今天天气真好"), 15);
 
@@ -31,6 +29,7 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
     "Doctor Chen arrives at three forty-five P M with twelve dollars and fifty cents.",
   );
   assert.equal(detectLanguage("Guten Morgen, wie geht es dir?"), "de");
+  assert.equal(detectLanguage("OK"), undefined);
   assert.equal(
     normalize("Guten Morgen, es kostet 12,50 €.", "auto"),
     "Guten Morgen, es kostet zwölf Euro fünfzig.",
@@ -42,7 +41,7 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
   );
 });
 
-test("functional pipeline with tags, lexicon, variety, preservePatterns, and knownEnWords", () => {
+test("functional pipeline with tags, lexicon, regional tag, and preservePatterns", () => {
   const opts = {
     lang: "en",
     markdown: "strip",
@@ -65,16 +64,14 @@ test("functional pipeline with tags, lexicon, variety, preservePatterns, and kno
 
   assert.equal(
     normalize("HELLO {{USER_42}}, temperature is 10⁻¹².", {
-      lang: "en",
-      variety: "en-GB",
+      lang: "en-GB",
       preservePatterns: ["\\{\\{[^}]+\\}\\}"],
-      knownEnWords: ["hello"],
     }),
     "HELLO {{USER_42}}, temperature is ten to the minus twelve.",
   );
 });
 
-test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJK, and custom abbreviations", () => {
+test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, CJK, and custom abbreviations", () => {
   const chunks = chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", { lang: "en", maxChars: 40 });
   assert.deepEqual(chunks, [
     { text: "Doctor Chen arrived at five dollars.", breakAfter: "paragraph" },
@@ -109,9 +106,18 @@ test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJ
   const zh = chunk("今天天气真好，我们去公园散步吧。明天也要早起去工作。", {
     lang: "zh",
     maxChars: 45,
-    weighted: true,
   });
   assert.equal(zh.length, 2);
+
+  const zhMerged = chunk("今天天气真好。明天也要早起。", {
+    lang: "zh",
+    maxChars: 120,
+    minChars: 80,
+  });
+  assert.deepEqual(
+    zhMerged.map((c) => c.text),
+    ["今天天气真好。明天也要早起。"],
+  );
 
   const legal = chunk("See Art. 5 and take q.d. Before noon. Done.", {
     lang: "en",
@@ -124,11 +130,11 @@ test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJ
   );
 });
 
-test("incremental streaming chunker with schedule, reset, auto-lang, and abbreviations", () => {
-  const stream = createStream({
+test("incremental streaming chunker with ramp, reset, auto-lang, and abbreviations", () => {
+  const stream = new StreamChunker({
     lang: "en",
     markdown: "strip",
-    schedule: [15, 45, 90],
+    minChars: [15, 45, 90],
     maxChars: 180,
   });
   const emitted = [];
@@ -151,9 +157,9 @@ test("incremental streaming chunker with schedule, reset, auto-lang, and abbrevi
   assert.ok(joined.includes('"Wait!" she said.'), joined);
   stream.free();
 
-  const autoStream = createStream({
+  const autoStream = new StreamChunker({
     lang: "auto",
-    schedule: [5, 60],
+    minChars: [5, 60],
     abbreviations: ["Art."],
   });
   const de = [...autoStream.push("Guten Morgen, es kostet 12,50 €. "), ...autoStream.flush()];
@@ -176,16 +182,82 @@ test("English POS tagger (node wrapper + fromBytes error handling)", () => {
   const tokens = tokenizeEn("Don't read the wind.");
   assert.deepEqual(tokens, ["Don't", "read", "the", "wind", "."]);
   assert.equal(tagger.tag(tokens).length, tokens.length);
+  tagger.free();
+
+  // Freeing a caller-loaded tagger must not break posTag()'s internal cache.
+  assert.deepEqual(posTag("She read the book yesterday.")[1], { token: "read", tag: "VBD" });
 
   assert.throws(() => EnPosTagger.fromBytes(new Uint8Array([1, 2, 3])));
 });
 
+test("languages, date order, default tags, and packing", () => {
+  assert.equal(normalize("Custa R$ 5", "pt-BR"), normalize("Custa R$ 5", "pt"));
+  assert.equal(normalize("04/05/2026", "en-US"), "April fifth, twenty twenty-six");
+  assert.equal(normalize("04/05/2026", "en-GB"), "May fourth, twenty twenty-six");
+
+  const tagged = '<break time="500ms"/> [pause=400ms] $5 (sighs) <sigh>';
+  assert.equal(
+    normalize(tagged),
+    '<break time="500ms"/> [pause=400ms] five dollars (sighs) <sigh>',
+  );
+  assert.equal(
+    normalize(tagged, { tags: { parenthesized: "strip", angleTags: "strip" } }),
+    '<break time="500ms"/> [pause=400ms] five dollars',
+  );
+
+  assert.deepEqual(
+    chunk("One. Two. Three. Four. Five. Six.", { maxChars: 18, minChars: 18 }).map((c) => c.text),
+    ["One. Two. Three.", "Four. Five. Six."],
+  );
+
+  // expand: false skips rule-based number/date expansion while keeping Markdown, tags, lexicon & chunking
+  const llmOpts = {
+    lang: "auto",
+    expand: false,
+    markdown: "strip",
+    tags: { ssml: "strip", parenthesized: "strip" },
+    lexicon: { kubectl: "kube control" },
+  };
+  assert.equal(
+    normalize(
+      'Run **kubectl** at 123 Oak Dr. for $12.50 <break time="500ms"/> (sighs)!',
+      llmOpts,
+    ),
+    "Run kube control at 123 Oak Dr. for $12.50!",
+  );
+  assert.deepEqual(
+    chunk("Dr. Chen paid $12.50.\n\nSee **kubectl**.", { ...llmOpts, maxChars: 80 }).map(
+      (c) => c.text,
+    ),
+    ["Dr. Chen paid $12.50.", "See kube control."],
+  );
+  const llmStream = new StreamChunker({ ...llmOpts, minChars: 0 });
+  assert.deepEqual(
+    llmStream.push("OK. Next is $5.").map((c) => c.text),
+    ["OK."],
+  );
+  assert.deepEqual(
+    llmStream.flush().map((c) => c.text),
+    ["Next is $5."],
+  );
+  llmStream.free();
+});
+
 test("invalid options reject cleanly", () => {
+  const unsupported = { name: "Error", message: /Unsupported language "english"/ };
+  assert.throws(() => normalize("hi", "english"), unsupported);
+  assert.throws(() => chunk("hi", { lang: "english" }), unsupported);
+  assert.throws(() => new StreamChunker("english"), unsupported);
+  assert.throws(() => normalize("hi", { tags: { angle_tags: "strip" } }), /angleTags/);
+  assert.throws(() => normalize("hi", { lexicon: { a: { spoken: "b", ipa: "c" } } }), /either/);
   assert.throws(() => normalize("hi", { markdown: "bogus" }));
   assert.throws(() => normalize("hi", { tags: { unknown: "strip" } }));
   assert.throws(() => normalize("hi", { tags: { bracketed: "parse" } }));
   assert.throws(() => normalize("hi", { ipaFormat: "invalid" }));
   assert.throws(() => normalize("hi", { preservePatterns: ["[unclosed"] }));
+  assert.throws(() => normalize("hi", { max_chars: 100 }));
+  assert.throws(() => normalize("hi", { bogusOption: true }));
+  assert.throws(() => normalize("hi", { lexicon: { a: { spoken: "b", case_sensitive: true } } }));
 });
 
 test("web entrypoint (dist/web.mjs) initializes and runs normalize, chunk, stream, and POS tagger", async () => {
@@ -205,4 +277,23 @@ test("web entrypoint (dist/web.mjs) initializes and runs normalize, chunk, strea
     tag: "VBD",
   });
   webTagger.free();
+
+  // web.posTag retries after a failed fetch and caches by custom URL without leaking.
+  const origFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async () => {
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 503 };
+      return { ok: true, arrayBuffer: async () => posBytes };
+    };
+    await assert.rejects(() => web.posTag("She read the book.", "https://example.test/pos.gz"), /503/);
+    const first = await web.posTag("She read the book yesterday.", "https://example.test/pos.gz");
+    const second = await web.posTag("I read books every morning.", "https://example.test/pos.gz");
+    assert.deepEqual(first[1], { token: "read", tag: "VBD" });
+    assert.deepEqual(second[1], { token: "read", tag: "VBP" });
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

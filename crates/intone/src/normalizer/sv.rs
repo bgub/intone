@@ -167,7 +167,7 @@ pub fn normalize_sv(text: &str) -> String {
         },
         |c| {
             let n: i128 = strip_space_seps(&c[1]).parse().unwrap_or(0);
-            let u = if n.abs() == 1 { "krona" } else { "kronor" };
+            let u = if n.unsigned_abs() == 1 { "krona" } else { "kronor" };
             let nw = if n == 1 {
                 "en".to_string()
             } else {

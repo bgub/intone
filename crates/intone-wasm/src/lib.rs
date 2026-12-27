@@ -1,14 +1,19 @@
 #![forbid(unsafe_code)]
 
 use intone::{
-    ChunkConfig, EnPosTagger as CorePosTagger, Entry, IpaFormat, Markdown, Options,
-    StreamChunker as CoreStreamChunker, StreamConfig, TagMode, TagPreset,
+    pos::EnPosTagger as CorePosTagger, ChunkConfig, Entry, IpaFormat, Markdown, Options,
+    StreamChunker as CoreStreamChunker, TagMode,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
+
+/// A real JS `Error`, so callers get `.message` and a stack.
+fn js_err(message: impl ToString) -> JsValue {
+    JsError::new(&message.to_string()).into()
+}
 
 thread_local! {
     static REGEX_CACHE: RefCell<HashMap<String, Regex>> = RefCell::new(HashMap::new());
@@ -21,7 +26,7 @@ fn cached_regex(pattern: &str) -> Result<Regex, JsValue> {
             return Ok(re.clone());
         }
         let re = Regex::new(pattern)
-            .map_err(|e| JsValue::from_str(&format!("Invalid regex {pattern:?}: {e}")))?;
+            .map_err(|e| js_err(format!("Invalid regex {pattern:?}: {e}")))?;
         if map.len() < 256 {
             map.insert(pattern.to_string(), re.clone());
         }
@@ -31,17 +36,37 @@ fn cached_regex(pattern: &str) -> Result<Regex, JsValue> {
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
+enum JsLexiconField {
+    Str(String),
+    Bool(bool),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
 enum JsLexiconValue {
     Spoken(String),
-    Detailed {
-        #[serde(default)]
-        spoken: Option<String>,
-        #[serde(default)]
-        ipa: Option<String>,
-        #[serde(default, rename = "caseSensitive")]
-        case_sensitive: bool,
-    },
+    Detailed(HashMap<String, JsLexiconField>),
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MinChars {
+    One(usize),
+    Ramp(Vec<usize>),
+}
+
+const KNOWN_OPTION_KEYS: &[&str] = &[
+    "lang",
+    "expand",
+    "markdown",
+    "tags",
+    "preservePatterns",
+    "lexicon",
+    "ipaFormat",
+    "maxChars",
+    "minChars",
+    "abbreviations",
+];
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +74,7 @@ struct JsOptions {
     #[serde(default)]
     lang: Option<String>,
     #[serde(default)]
-    variety: Option<String>,
+    expand: Option<bool>,
     #[serde(default)]
     markdown: Option<String>,
     #[serde(default)]
@@ -61,17 +86,9 @@ struct JsOptions {
     #[serde(default)]
     ipa_format: Option<String>,
     #[serde(default)]
-    known_en_words: Option<Vec<String>>,
-    #[serde(default)]
     max_chars: Option<usize>,
     #[serde(default)]
-    min_chars: Option<usize>,
-    #[serde(default)]
-    schedule: Option<Vec<usize>>,
-    #[serde(default)]
-    by_sentence: Option<bool>,
-    #[serde(default)]
-    weighted: Option<bool>,
+    min_chars: Option<MinChars>,
     #[serde(default)]
     abbreviations: Option<Vec<String>>,
 }
@@ -90,41 +107,43 @@ struct JsPosToken {
     tag: String,
 }
 
-struct ParsedAll {
-    opts: Options,
-    chunk: ChunkConfig,
-    stream: StreamConfig,
-}
-
-fn parse_options(options: JsValue) -> Result<ParsedAll, JsValue> {
+fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
     if options.is_undefined() || options.is_null() {
-        return Ok(ParsedAll {
-            opts: Options::default(),
-            chunk: ChunkConfig::default(),
-            stream: StreamConfig::default(),
-        });
+        return Ok(Default::default());
     }
     if let Some(lang) = options.as_string() {
-        return Ok(ParsedAll {
-            opts: Options::new(lang),
-            chunk: ChunkConfig::default(),
-            stream: StreamConfig::default(),
-        });
+        return Ok((Options::new(lang), ChunkConfig::default()));
+    }
+    let raw_keys: HashMap<String, serde::de::IgnoredAny> =
+        serde_wasm_bindgen::from_value(options.clone())
+            .map_err(|e| js_err(format!("Invalid intone options: {e}")))?;
+    for key in raw_keys.keys() {
+        if !KNOWN_OPTION_KEYS.contains(&key.as_str()) {
+            return Err(js_err(format!(
+                "Unknown intone option {key:?}; expected one of: {}",
+                KNOWN_OPTION_KEYS.join(", ")
+            )));
+        }
     }
     let cfg: JsOptions = serde_wasm_bindgen::from_value(options)
-        .map_err(|e| JsValue::from_str(&format!("Invalid intone options: {e}")))?;
+        .map_err(|e| js_err(format!("Invalid intone options: {e}")))?;
 
     let mut opts = Options::new(cfg.lang.unwrap_or_else(|| "en".to_string()));
-    opts.variety = cfg.variety;
+    if let Some(expand) = cfg.expand {
+        opts.expand = expand;
+    }
     if let Some(md) = cfg.markdown {
-        opts.markdown = md.parse::<Markdown>().map_err(|e| JsValue::from_str(&e))?;
+        opts.markdown = md.parse::<Markdown>().map_err(js_err)?;
     }
     if let Some(tag_map) = cfg.tags {
-        for (preset, mode) in tag_map {
-            opts.tags.push((
-                preset.parse::<TagPreset>().map_err(|e| JsValue::from_str(&e))?,
-                mode.parse::<TagMode>().map_err(|e| JsValue::from_str(&e))?,
-            ));
+        for (kind, mode) in tag_map {
+            let mode = mode.parse::<TagMode>().map_err(js_err)?;
+            let name = match kind.as_str() {
+                "angleTags" => "angle_tags",
+                "angle_tags" => return Err(js_err("Unknown tag kind \"angle_tags\"; use 'angleTags'")),
+                other => other,
+            };
+            opts.tags.set(name, mode).map_err(js_err)?;
         }
     }
     if let Some(patterns) = cfg.preserve_patterns {
@@ -136,44 +155,69 @@ fn parse_options(options: JsValue) -> Result<ParsedAll, JsValue> {
         let mut entries = Vec::with_capacity(lex_map.len());
         for (term, raw) in lex_map {
             let entry = match raw {
-                JsLexiconValue::Spoken(spoken) => Entry::respell_ci(spoken),
-                JsLexiconValue::Detailed {
-                    spoken,
-                    ipa,
-                    case_sensitive,
-                } => Entry::from_parts(spoken, ipa, case_sensitive)
-                    .map_err(|e| JsValue::from_str(&format!("{e} (term: {term:?})")))?,
+                JsLexiconValue::Spoken(spoken) => Entry::respell(spoken),
+                JsLexiconValue::Detailed(fields) => {
+                    let mut spoken = None;
+                    let mut ipa = None;
+                    let mut case_sensitive = false;
+                    for (k, v) in fields {
+                        match (k.as_str(), v) {
+                            ("spoken", JsLexiconField::Str(s)) => spoken = Some(s),
+                            ("ipa", JsLexiconField::Str(s)) => ipa = Some(s),
+                            ("caseSensitive", JsLexiconField::Bool(b)) => case_sensitive = b,
+                            ("spoken" | "ipa", _) => {
+                                return Err(js_err(format!(
+                                    "Lexicon entry {term:?}: {k:?} must be a string"
+                                )))
+                            }
+                            ("caseSensitive", _) => {
+                                return Err(js_err(format!(
+                                    "Lexicon entry {term:?}: \"caseSensitive\" must be a boolean"
+                                )))
+                            }
+                            (other, _) => {
+                                return Err(js_err(format!(
+                                    "Unknown lexicon field {other:?} for {term:?}; expected 'spoken', 'ipa', or 'caseSensitive'"
+                                )))
+                            }
+                        }
+                    }
+                    let entry = match (spoken, ipa) {
+                        (Some(spoken), None) => Entry::respell(spoken),
+                        (None, Some(ipa)) => Entry::ipa(ipa),
+                        _ => {
+                            return Err(js_err(format!(
+                                "Lexicon entry for {term:?} needs either 'spoken' or 'ipa'"
+                            )))
+                        }
+                    };
+                    if case_sensitive {
+                        entry.case_sensitive()
+                    } else {
+                        entry
+                    }
+                }
             };
             entries.push((term, entry));
         }
         opts.lexicon = entries.into_iter().collect();
     }
     if let Some(fmt) = cfg.ipa_format {
-        opts.ipa_format = fmt.parse::<IpaFormat>().map_err(|e| JsValue::from_str(&e))?;
-    }
-    if let Some(words) = cfg.known_en_words {
-        opts.known_en_words = Some(words.into_iter().map(|w| w.to_lowercase()).collect());
+        opts.ipa_format = fmt.parse::<IpaFormat>().map_err(js_err)?;
     }
 
-    let max_chars = cfg.max_chars.unwrap_or(280);
-    let weighted = cfg.weighted.unwrap_or(false);
-    let abbreviations = cfg.abbreviations.unwrap_or_default();
-    Ok(ParsedAll {
-        opts,
-        chunk: ChunkConfig {
-            max_chars,
-            min_chars: cfg.min_chars.unwrap_or(0),
-            by_sentence: cfg.by_sentence.unwrap_or(true),
-            weighted,
-            abbreviations: abbreviations.clone(),
-        },
-        stream: StreamConfig {
-            max_chars,
-            schedule: cfg.schedule.unwrap_or_else(|| StreamConfig::default().schedule),
-            weighted,
-            abbreviations,
-        },
-    })
+    let mut chunking = ChunkConfig {
+        min_chars: cfg.min_chars.map(|m| match m {
+            MinChars::One(n) => vec![n],
+            MinChars::Ramp(ramp) => ramp,
+        }),
+        abbreviations: cfg.abbreviations.unwrap_or_default(),
+        ..Default::default()
+    };
+    if let Some(max_chars) = cfg.max_chars {
+        chunking.max_chars = max_chars;
+    }
+    Ok((opts, chunking))
 }
 
 fn chunks_to_js(chunks: Vec<intone::Chunk>) -> Result<JsValue, JsValue> {
@@ -184,21 +228,21 @@ fn chunks_to_js(chunks: Vec<intone::Chunk>) -> Result<JsValue, JsValue> {
             break_after: c.break_after.as_str(),
         })
         .collect();
-    serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    serde_wasm_bindgen::to_value(&out).map_err(js_err)
 }
 
 /// Normalize text into clean spoken prose. Pass a language code (`"en"`, `"auto"`) or an options object.
 #[wasm_bindgen]
 pub fn normalize(text: &str, options: JsValue) -> Result<String, JsValue> {
-    let parsed = parse_options(options)?;
-    Ok(intone::normalize(text, &parsed.opts))
+    let (opts, _) = parse_options(options)?;
+    intone::normalize(text, &opts).map_err(js_err)
 }
 
 /// Normalize and split text into TTS-ready chunks with `breakAfter` pause hints.
 #[wasm_bindgen]
 pub fn chunk(text: &str, options: JsValue) -> Result<JsValue, JsValue> {
-    let parsed = parse_options(options)?;
-    chunks_to_js(intone::chunk(text, parsed.chunk, &parsed.opts))
+    let (opts, chunking) = parse_options(options)?;
+    chunks_to_js(intone::chunk(text, chunking, &opts).map_err(js_err)?)
 }
 
 /// Incremental LLM-to-TTS streaming chunker (`push`, `flush`, `reset`).
@@ -211,9 +255,9 @@ pub struct StreamChunker {
 impl StreamChunker {
     #[wasm_bindgen(constructor)]
     pub fn new(options: JsValue) -> Result<StreamChunker, JsValue> {
-        let parsed = parse_options(options)?;
+        let (opts, chunking) = parse_options(options)?;
         Ok(Self {
-            inner: CoreStreamChunker::with_config(parsed.stream, parsed.opts),
+            inner: CoreStreamChunker::new(chunking, opts).map_err(js_err)?,
         })
     }
 
@@ -241,7 +285,7 @@ impl EnPosTagger {
     /// Load a `PPOS` v1 binary buffer (raw or gzip-compressed `en_pos.bin.gz`).
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(bytes: &[u8]) -> Result<EnPosTagger, JsValue> {
-        let inner = CorePosTagger::from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
+        let inner = CorePosTagger::from_bytes(bytes).map_err(js_err)?;
         Ok(Self { inner })
     }
 
@@ -267,11 +311,11 @@ impl EnPosTagger {
                 tag: tag.to_string(),
             })
             .collect();
-        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+        serde_wasm_bindgen::to_value(&out).map_err(js_err)
     }
 }
 
-/// Detect the language of `text` using zero-ML script + trigram scoring.
+/// Detect the language of `text`, or `undefined` if it is too short or ambiguous to tell.
 #[wasm_bindgen(js_name = detectLanguage)]
 pub fn detect_language(text: &str) -> Option<String> {
     intone::detect_language(text).map(str::to_string)
@@ -289,13 +333,7 @@ pub fn strip_markdown(text: &str) -> String {
     intone::strip_markdown(text)
 }
 
-/// Clean invisible control characters and normalize Unicode punctuation.
-#[wasm_bindgen(js_name = cleanText)]
-pub fn clean_text(text: &str, lang: Option<String>) -> String {
-    intone::clean_text(text, lang.as_deref().unwrap_or("en"))
-}
-
-/// Return all 25 supported ISO-639 language codes.
+/// Return the codes of all supported languages.
 #[wasm_bindgen(js_name = supportedLanguages)]
 pub fn supported_languages() -> Vec<String> {
     intone::SUPPORTED_LANGUAGES
@@ -313,14 +351,8 @@ pub fn is_supported_language(lang: &str) -> bool {
 /// Tokenize English text into words and punctuation tokens.
 #[wasm_bindgen(js_name = tokenizeEn)]
 pub fn tokenize_en(text: &str) -> Vec<String> {
-    intone::tokenize_en(text)
+    intone::pos::tokenize_en(text)
         .into_iter()
         .map(str::to_string)
         .collect()
-}
-
-/// Return the normalizer version string.
-#[wasm_bindgen(js_name = normalizerVersion)]
-pub fn normalizer_version() -> String {
-    intone::NORMALIZER_VERSION.to_string()
 }

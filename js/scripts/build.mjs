@@ -13,7 +13,6 @@ const wasmOutDir = resolve(distDir, "wasm");
 const assetsDir = resolve(jsDir, "assets");
 
 const WASM_EXPORTS = [
-  "initSync",
   "normalize",
   "chunk",
   "StreamChunker",
@@ -21,22 +20,10 @@ const WASM_EXPORTS = [
   "detectLanguage",
   "spokenLen",
   "stripMarkdown",
-  "cleanText",
   "supportedLanguages",
   "isSupportedLanguage",
   "tokenizeEn",
-  "normalizerVersion",
 ].join(",\n  ");
-
-const CREATE_STREAM_FN = `export function createStream(options) {
-  const inner = new StreamChunker(options);
-  return {
-    push: (delta) => inner.push(delta),
-    flush: () => inner.flush(),
-    reset: () => inner.reset(),
-    free: () => inner.free(),
-  };
-}`;
 
 function run(cmd, args, cwd = repoRoot) {
   execFileSync(cmd, args, { cwd, stdio: "inherit" });
@@ -99,7 +86,7 @@ writeFileSync(
   ${WASM_EXPORTS},
 } from "./wasm/intone_wasm.js";
 
-let cachedTaggerPromise = null;
+let cachedTaggers = new Map();
 
 export async function loadEnPosTagger(url = new URL("../assets/en_pos.bin.gz", import.meta.url)) {
   const res = await fetch(url);
@@ -108,15 +95,17 @@ export async function loadEnPosTagger(url = new URL("../assets/en_pos.bin.gz", i
 }
 
 export async function posTag(text, url) {
-  if (!cachedTaggerPromise || url) {
-    const p = loadEnPosTagger(url);
-    if (!url) cachedTaggerPromise = p;
-    return (await p).tagText(text);
+  const key = url ? String(url) : "";
+  let promise = cachedTaggers.get(key);
+  if (!promise) {
+    promise = loadEnPosTagger(url).catch((err) => {
+      cachedTaggers.delete(key);
+      throw err;
+    });
+    cachedTaggers.set(key, promise);
   }
-  return (await cachedTaggerPromise).tagText(text);
+  return (await promise).tagText(text);
 }
-
-${CREATE_STREAM_FN}
 
 export {
   init,
@@ -130,7 +119,8 @@ export default init;
 writeFileSync(
   resolve(distDir, "node.mjs"),
   `import { readFileSync } from "node:fs";
-import init, {
+import {
+  initSync,
   ${WASM_EXPORTS},
 } from "./wasm/intone_wasm.js";
 
@@ -139,32 +129,31 @@ initSync({ module: readFileSync(new URL("./wasm/intone_wasm_bg.wasm", import.met
 let cachedTagger = null;
 
 export function loadEnPosTagger() {
-  if (!cachedTagger) {
-    cachedTagger = EnPosTagger.fromBytes(
-      readFileSync(new URL("../assets/en_pos.bin.gz", import.meta.url)),
-    );
-  }
-  return cachedTagger;
+  return EnPosTagger.fromBytes(
+    readFileSync(new URL("../assets/en_pos.bin.gz", import.meta.url)),
+  );
 }
 
 export function posTag(text) {
-  return loadEnPosTagger().tagText(text);
+  if (!cachedTagger) {
+    cachedTagger = loadEnPosTagger();
+  }
+  return cachedTagger.tagText(text);
 }
 
-${CREATE_STREAM_FN}
+export async function init() {}
 
 export {
-  init,
   ${WASM_EXPORTS},
 };
 
-export default async function ready() {}
+export default init;
 `,
 );
 
 const sharedTypes = `export type MarkdownMode = "keep" | "strip";
-export type TagPreset = "ssml" | "bracketed" | "angleTags" | "angle_tags" | "parenthesized";
-export type TagMode = "preserve" | "strip";
+export type TagKind = "ssml" | "bracketed" | "angleTags" | "parenthesized";
+export type TagMode = "preserve" | "strip" | "text";
 export type BreakKind = "none" | "clause" | "sentence" | "paragraph";
 
 export type LexiconEntry =
@@ -183,44 +172,32 @@ export interface PosToken {
 }
 
 export interface NormalizeOptions {
+  /** Language code, regional tag ("en-GB"), or "auto". Default: "en" (US conventions). */
   lang?: string;
-  variety?: string;
+  /** Expand numbers, dates, currencies, units, URLs, and abbreviations into spoken words. Default: true. Set false for LLM-based TTS engines (Gemini, ElevenLabs v3). */
+  expand?: boolean;
   markdown?: MarkdownMode;
-  tags?: Partial<Record<TagPreset, TagMode>>;
-  preservePatterns?: string[];
+  /** Unset kinds keep their defaults: ssml and bracketed are preserved, the rest is plain text. */
+  tags?: Partial<Record<TagKind, TagMode>>;
+  preservePatterns?: readonly string[];
   lexicon?: Record<string, LexiconEntry>;
   ipaFormat?: "markdown" | "ssml" | "slashes" | "raw" | (string & {});
-  knownEnWords?: string[];
 }
 
 export interface ChunkOptions extends NormalizeOptions {
+  /** Longest chunk; CJK syllables count as 2.5 characters. Default: 280. */
   maxChars?: number;
-  minChars?: number;
-  bySentence?: boolean;
-  weighted?: boolean;
-  abbreviations?: string[];
-}
-
-export interface StreamOptions extends NormalizeOptions {
-  maxChars?: number;
-  schedule?: number[];
-  weighted?: boolean;
-  abbreviations?: string[];
-}
-
-export interface TextStream {
-  push(delta: string): Chunk[];
-  flush(): Chunk[];
-  reset(): void;
-  free(): void;
+  /** Minimum chunk length, or a ramp per chunk. Default: 0, or [20, 60, 120] when streaming. */
+  minChars?: number | readonly number[];
+  /** Extra abbreviations that don't end a sentence. */
+  abbreviations?: readonly string[];
 }
 
 export function normalize(text: string, options?: string | NormalizeOptions): string;
 export function chunk(text: string, options?: string | ChunkOptions): Chunk[];
-export function createStream(options?: string | StreamOptions): TextStream;
 
 export class StreamChunker {
-  constructor(options?: string | StreamOptions);
+  constructor(options?: string | ChunkOptions);
   push(delta: string): Chunk[];
   flush(): Chunk[];
   reset(): void;
@@ -234,22 +211,21 @@ export class EnPosTagger {
   free(): void;
 }
 
+/** \`undefined\` if the text is too short or ambiguous to tell, or in an unsupported language. */
 export function detectLanguage(text: string): string | undefined;
 export function spokenLen(text: string): number;
 export function stripMarkdown(text: string): string;
-export function cleanText(text: string, lang?: string): string;
 export function supportedLanguages(): string[];
 export function isSupportedLanguage(lang: string): boolean;
 export function tokenizeEn(text: string): string[];
-export function normalizerVersion(): string;
-export function init(moduleOrPath?: unknown): Promise<unknown>;
-export function initSync(module: unknown): unknown;
-export default init;
 `;
 
 writeFileSync(
   resolve(distDir, "node.d.ts"),
   `${sharedTypes}
+/** No-op in Node.js (WASM initializes synchronously on import); kept for isomorphic code. */
+export function init(): Promise<void>;
+export default init;
 export function loadEnPosTagger(): EnPosTagger;
 export function posTag(text: string): PosToken[];
 `,
@@ -258,6 +234,8 @@ export function posTag(text: string): PosToken[];
 writeFileSync(
   resolve(distDir, "web.d.ts"),
   `${sharedTypes}
+export function init(moduleOrPath?: unknown): Promise<unknown>;
+export default init;
 export function loadEnPosTagger(url?: string | URL): Promise<EnPosTagger>;
 export function posTag(text: string, url?: string | URL): Promise<PosToken[]>;
 `,

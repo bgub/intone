@@ -1,8 +1,8 @@
 //! English (US/GB/AU) text normalizer.
 
 use super::common::{
-    collapse_ws, digits_to_words, is_ascii_alnum_or_slash, next_char, normalize_superscript_powers,
-    normalize_unicode_minus, prev_char, replace_bounded, spell_out,
+    collapse_ws, digits_to_words, has_ascii_digit, is_ascii_alnum_or_slash, next_char,
+    normalize_superscript_powers, normalize_unicode_minus, prev_char, replace_bounded, spell_out,
 };
 use super::hard_text::{
     normalize_codes_and_phones, normalize_fractions_and_math, normalize_numeric_dates,
@@ -308,17 +308,6 @@ struct EnTables {
     re_number: Regex,
     re_dotted_init: Regex,
     re_allcaps: Regex,
-    re_alpha2: Regex,
-    re_title_abbrevs: Vec<(Regex, &'static str, TitleCond)>,
-}
-
-#[derive(Clone, Copy)]
-enum TitleCond {
-    Always,
-    FollowedByUpper,
-    StreetSuffix,
-    FollowedByDigit,
-    NotFollowedByAlnum,
 }
 
 fn en_tables() -> &'static EnTables {
@@ -466,44 +455,6 @@ fn en_tables() -> &'static EnTables {
         .into_iter()
         .collect();
 
-        let re_title_abbrevs = vec![
-            (Regex::new(r"\bDr\.").unwrap(), "Doctor", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bMr\.").unwrap(), "Mister", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bMrs\.").unwrap(), "Missus", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bMs\.").unwrap(), "Miz", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bProf\.").unwrap(), "Professor", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bRev\.").unwrap(), "Reverend", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bGen\.").unwrap(), "General", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bCol\.").unwrap(), "Colonel", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bCapt\.").unwrap(), "Captain", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bLt\.").unwrap(), "Lieutenant", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bSgt\.").unwrap(), "Sergeant", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bSen\.").unwrap(), "Senator", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bRep\.").unwrap(), "Representative", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bGov\.").unwrap(), "Governor", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bPres\.").unwrap(), "President", TitleCond::FollowedByUpper),
-            (Regex::new(r"\bSt\.").unwrap(), "Saint", TitleCond::FollowedByUpper),
-            (Regex::new(r"\s+St\.").unwrap(), " Street", TitleCond::StreetSuffix),
-            (Regex::new(r"\s+Ave\.").unwrap(), " Avenue", TitleCond::StreetSuffix),
-            (Regex::new(r"\s+Blvd\.").unwrap(), " Boulevard", TitleCond::StreetSuffix),
-            (Regex::new(r"\s+Rd\.").unwrap(), " Road", TitleCond::StreetSuffix),
-            (Regex::new(r"\bJr\.").unwrap(), "Junior", TitleCond::Always),
-            (Regex::new(r"\bSr\.").unwrap(), "Senior", TitleCond::Always),
-            (Regex::new(r"(?i)\bvs\.").unwrap(), "versus", TitleCond::Always),
-            (Regex::new(r"(?i)\betc\.").unwrap(), "et cetera", TitleCond::Always),
-            (Regex::new(r"(?i)\be\.g\.").unwrap(), "for example", TitleCond::Always),
-            (Regex::new(r"(?i)\bi\.e\.").unwrap(), "that is", TitleCond::Always),
-            (Regex::new(r"(?i)\bapprox\.").unwrap(), "approximately", TitleCond::Always),
-            (Regex::new(r"\bNo\.").unwrap(), "Number", TitleCond::FollowedByDigit),
-            (Regex::new(r"\bno\.").unwrap(), "number", TitleCond::FollowedByDigit),
-            (Regex::new(r"\bVol\.").unwrap(), "Volume", TitleCond::FollowedByDigit),
-            (Regex::new(r"\bFig\.").unwrap(), "Figure", TitleCond::FollowedByDigit),
-            (Regex::new(r"\bPh\.D\.").unwrap(), "P H D", TitleCond::NotFollowedByAlnum),
-            (Regex::new(r"\bInc\.").unwrap(), "Incorporated", TitleCond::Always),
-            (Regex::new(r"\bCorp\.").unwrap(), "Corporation", TitleCond::Always),
-            (Regex::new(r"\bLtd\.").unwrap(), "Limited", TitleCond::Always),
-        ];
-
         EnTables {
             initialisms,
             pronounceable,
@@ -569,8 +520,6 @@ fn en_tables() -> &'static EnTables {
             re_number: Regex::new(r"([+-]?\d{1,3}(?:,\d{3})+|[+-]?\d+)(?:\.(\d+))?").unwrap(),
             re_dotted_init: Regex::new(r"\b(?:[A-Z]\.){2,5}").unwrap(),
             re_allcaps: Regex::new(r"\b([A-Z]{2,6})\b").unwrap(),
-            re_alpha2: Regex::new(r"[A-Za-z]{2,}").unwrap(),
-            re_title_abbrevs,
         }
     })
 }
@@ -638,8 +587,9 @@ fn followed_by_day_or_year(rest: &str) -> bool {
         let valid_ord = after.is_empty()
             || !after.as_bytes()[0].is_ascii_alphanumeric()
             || ["st", "nd", "rd", "th"].iter().any(|suf| {
-                after.len() >= 2
-                    && after[..2].eq_ignore_ascii_case(suf)
+                after
+                    .get(..2)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(suf))
                     && !after
                         .as_bytes()
                         .get(2)
@@ -731,6 +681,56 @@ fn keep_sentence_period(has_dot: bool, rest: &str) -> bool {
     false
 }
 
+/// Whether `rest`, the text after an abbreviation's dot, begins a new sentence.
+fn starts_new_sentence(rest: &str) -> bool {
+    let after = rest.trim_start_matches(['"', '”', '\'']);
+    let next = after.trim_start();
+    next.is_empty()
+        || (next.len() < after.len()
+            && next
+                .trim_start_matches(['"', '“', '\'', '('])
+                .starts_with(char::is_uppercase))
+}
+
+/// Whether the dot matched at the end of `ampm` ("PM.", "p.m.") also ends the sentence.
+fn ampm_ends_sentence(ampm: &str, prefix: &str, rest: &str) -> bool {
+    let Some(body) = ampm.strip_suffix('.') else {
+        return false;
+    };
+    if rest.starts_with("..") {
+        return true; // An ellipsis, not an abbreviation dot.
+    }
+    if !body.contains('.') {
+        // "PM" isn't written with a dot, so this one is punctuation unless the sentence goes on.
+        return !rest.trim_start().starts_with(char::is_lowercase);
+    }
+    // "the 8 a.m. Zoom call"
+    const DETERMINERS: &[&str] = &[
+        "the", "a", "an", "this", "that", "each", "every", "my", "your", "our", "his", "her",
+        "its", "their",
+    ];
+    // "9 p.m. EST", "9 p.m. Pacific"
+    const ZONES: &[&str] = &[
+        "ET", "EST", "EDT", "CT", "CST", "CDT", "MT", "MST", "MDT", "PT", "PST", "PDT", "GMT",
+        "UTC", "BST", "CET", "CEST", "IST", "JST", "AEST", "AEDT", "Eastern", "Central",
+        "Mountain", "Pacific",
+    ];
+    const DAYS: &[&str] = &[
+        "Mon", "Tue", "Tues", "Wed", "Thu", "Thur", "Thurs", "Fri", "Sat", "Sun", "Monday",
+        "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    ];
+    let word = rest
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    starts_new_sentence(rest)
+        && !preceded_by_word_in(prefix, DETERMINERS)
+        && !ZONES.contains(&word)
+        && !DAYS.contains(&word)
+        && !EN_MONTHS[1..].contains(&word)
+}
+
 fn followed_by_at_time(rest: &str) -> bool {
     let trimmed = rest.trim_start();
     if trimmed.len() == rest.len() {
@@ -765,51 +765,103 @@ fn followed_by_at_time(rest: &str) -> bool {
     TIME_WORDS.iter().any(|tw| w.eq_ignore_ascii_case(tw))
 }
 
+#[inline]
+fn has_en_calendar_word(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i + 2 < n {
+        if bytes[i].is_ascii_uppercase()
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && bytes[i + 1].is_ascii_lowercase()
+            && bytes[i + 2].is_ascii_lowercase()
+            && matches!(
+                &bytes[i..i + 3],
+                b"Jan"
+                    | b"Feb"
+                    | b"Mar"
+                    | b"Apr"
+                    | b"May"
+                    | b"Jun"
+                    | b"Jul"
+                    | b"Aug"
+                    | b"Sep"
+                    | b"Oct"
+                    | b"Nov"
+                    | b"Dec"
+                    | b"Mon"
+                    | b"Tue"
+                    | b"Wed"
+                    | b"Thu"
+                    | b"Fri"
+                    | b"Sat"
+                    | b"Sun"
+            )
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
-    let s = replace_bounded(
-        &t.re_day_range,
-        input,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
-                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
-        },
-        |c| {
-            let has_dot = !c[3].is_empty();
-            let rest = &input[c.get(0).unwrap().end()..];
-            let dot = if keep_sentence_period(has_dot, rest) {
-                "."
-            } else {
-                ""
-            };
-            format!(
-                "{} through {}{dot}",
-                expand_en_day(&c[1]),
-                expand_en_day(&c[2])
-            )
-        },
-    );
-    let s = replace_bounded(
-        &t.re_month_range,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
-                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
-        },
-        |c| {
-            let has_dot = !c[3].is_empty();
-            let rest = &s[c.get(0).unwrap().end()..];
-            let dot = if keep_sentence_period(has_dot, rest) {
-                "."
-            } else {
-                ""
-            };
-            format!(
-                "{} through {}{dot}",
-                expand_en_month(&c[1]),
-                expand_en_month(&c[2])
-            )
-        },
-    );
+    if !has_en_calendar_word(input) {
+        return input.to_string();
+    }
+    let has_dash = input.bytes().any(|b| matches!(b, b'-' | 0xE2));
+    let s = if has_dash {
+        replace_bounded(
+            &t.re_day_range,
+            input,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                    && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
+            },
+            |c| {
+                let has_dot = !c[3].is_empty();
+                let rest = &input[c.get(0).unwrap().end()..];
+                let dot = if keep_sentence_period(has_dot, rest) {
+                    "."
+                } else {
+                    ""
+                };
+                format!(
+                    "{} through {}{dot}",
+                    expand_en_day(&c[1]),
+                    expand_en_day(&c[2])
+                )
+            },
+        )
+    } else {
+        input.to_string()
+    };
+    let s = if has_dash {
+        replace_bounded(
+            &t.re_month_range,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                    && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
+            },
+            |c| {
+                let has_dot = !c[3].is_empty();
+                let rest = &s[c.get(0).unwrap().end()..];
+                let dot = if keep_sentence_period(has_dot, rest) {
+                    "."
+                } else {
+                    ""
+                };
+                format!(
+                    "{} through {}{dot}",
+                    expand_en_month(&c[1]),
+                    expand_en_month(&c[2])
+                )
+            },
+        )
+    } else {
+        s
+    };
 
     const MONTH_PREPS: &[&str] = &[
         "in", "by", "on", "of", "from", "since", "until", "before", "after", "during", "through",
@@ -903,6 +955,10 @@ fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
         },
     );
 
+    if !has_ascii_digit(&s) {
+        return s;
+    }
+
     replace_bounded(
         &t.re_month_day_ord,
         &s,
@@ -927,37 +983,305 @@ fn expand_en_calendar_abbrevs(input: &str, t: &EnTables) -> String {
     )
 }
 
-pub fn normalize_en<F>(text: &str, is_known_word: F, variety: Option<&str>) -> String
-where
-    F: Fn(&str) -> bool,
-{
+#[inline]
+fn is_shouted_sentence(s: &str) -> bool {
+    let mut total = 0usize;
+    let mut upper = 0usize;
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            let mut all_up = bytes[i].is_ascii_uppercase();
+            i += 1;
+            while i < n && bytes[i].is_ascii_alphabetic() {
+                all_up &= bytes[i].is_ascii_uppercase();
+                i += 1;
+            }
+            if i - start >= 2 {
+                total += 1;
+                if all_up {
+                    upper += 1;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    total >= 3 && (upper as f64 / total as f64) >= 0.6
+}
+
+#[inline]
+fn has_two_adjacent_upper(s: &str) -> bool {
+    let mut prev = false;
+    for b in s.bytes() {
+        if b.is_ascii_uppercase() {
+            if prev {
+                return true;
+            }
+            prev = true;
+        } else {
+            prev = false;
+        }
+    }
+    false
+}
+
+#[inline]
+fn has_digit_ampm(s: &str) -> bool {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut i = 0usize;
+    while i < n {
+        if b[i].is_ascii_digit() {
+            let mut j = i + 1;
+            while j < n && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < n && matches!(b[j], b'a' | b'A' | b'p' | b'P') {
+                let mut k = j + 1;
+                if k < n && b[k] == b'.' {
+                    k += 1;
+                }
+                if k < n && matches!(b[k], b'm' | b'M') {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Single-pass zero-regex expansion for English title, street, and Latin dotted abbreviations.
+fn expand_en_title_abbrevs(s: &str) -> String {
+    if !s.contains('.') {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut i = 0usize;
+
+    while i < n {
+        if !bytes[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let is_word_start = i == 0
+            || !s[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphabetic() || c.is_ascii_digit() || c == '_');
+        if !is_word_start {
+            while i < n && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Check multi-dot abbreviations first (`e.g.`, `i.e.`, `Ph.D.`).
+        if i + 4 <= n && bytes[i + 1] == b'.' && bytes[i + 3] == b'.' {
+            let cand = &s[i..i + 4];
+            if cand.eq_ignore_ascii_case("e.g.") {
+                let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+                buf.push_str(&s[last..i]);
+                buf.push_str("for example");
+                i += 4;
+                last = i;
+                continue;
+            }
+            if cand.eq_ignore_ascii_case("i.e.") {
+                let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+                buf.push_str(&s[last..i]);
+                buf.push_str("that is");
+                i += 4;
+                last = i;
+                continue;
+            }
+        }
+        if i + 5 <= n
+            && &bytes[i..i + 5] == b"Ph.D."
+            && !next_char(s, i + 5).is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+            buf.push_str(&s[last..i]);
+            buf.push_str("P H D");
+            i += 5;
+            last = i;
+            continue;
+        }
+
+        let start = i;
+        while i < n && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        if i >= n || bytes[i] != b'.' {
+            continue;
+        }
+        let end = i + 1;
+        let word = &s[start..i];
+        let rest = &s[end..];
+
+        let followed_by_upper = || {
+            let trimmed = rest.trim_start();
+            rest.len() > trimmed.len()
+                && trimmed
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase())
+        };
+        let followed_by_digit = || {
+            rest.trim_start()
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        };
+
+        // 1. Titles (`FollowedByUpper`) — checked before street suffixes so `St. Louis` -> `Saint`.
+        let title_repl = match word {
+            "Dr" => Some("Doctor"),
+            "Mr" => Some("Mister"),
+            "Mrs" => Some("Missus"),
+            "Ms" => Some("Miz"),
+            "Prof" => Some("Professor"),
+            "Rev" => Some("Reverend"),
+            "Gen" => Some("General"),
+            "Col" => Some("Colonel"),
+            "Capt" => Some("Captain"),
+            "Lt" => Some("Lieutenant"),
+            "Sgt" => Some("Sergeant"),
+            "Sen" => Some("Senator"),
+            "Rep" => Some("Representative"),
+            "Gov" => Some("Governor"),
+            "Pres" => Some("President"),
+            "St" => Some("Saint"),
+            _ => None,
+        };
+        if let Some(repl) = title_repl {
+            if followed_by_upper() {
+                let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+                buf.push_str(&s[last..start]);
+                buf.push_str(repl);
+                i = end;
+                last = end;
+                continue;
+            }
+        }
+
+        // 2. Street suffixes (`\s+St.`, `\s+Ave.`, `\s+Blvd.`, `\s+Rd.`)
+        let street_repl = match word {
+            "St" => Some(" Street"),
+            "Ave" => Some(" Avenue"),
+            "Blvd" => Some(" Boulevard"),
+            "Rd" => Some(" Road"),
+            _ => None,
+        };
+        if let Some(repl) = street_repl {
+            let ws_start = s[..start].trim_end_matches(char::is_whitespace).len();
+            if ws_start < start
+                && ws_start >= last
+                && prev_char(s, ws_start).is_some_and(|c| c.is_ascii_alphanumeric())
+                && match next_char(s, end) {
+                    None => true,
+                    Some(c) => c.is_whitespace() || matches!(c, ',' | ';' | ':' | ')'),
+                }
+            {
+                let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+                buf.push_str(&s[last..ws_start]);
+                buf.push_str(repl);
+                i = end;
+                last = end;
+                continue;
+            }
+        }
+
+        // 3. `FollowedByDigit`
+        let digit_repl = match word {
+            "No" => Some("Number"),
+            "no" => Some("number"),
+            "Vol" => Some("Volume"),
+            "Fig" => Some("Figure"),
+            _ => None,
+        };
+        if let Some(repl) = digit_repl {
+            if followed_by_digit() {
+                let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+                buf.push_str(&s[last..start]);
+                buf.push_str(repl);
+                i = end;
+                last = end;
+                continue;
+            }
+        }
+
+        // 4. `Always` (case-sensitive & case-insensitive)
+        let always_repl = match word {
+            "Jr" => Some("Junior"),
+            "Sr" => Some("Senior"),
+            "Inc" => Some("Incorporated"),
+            "Corp" => Some("Corporation"),
+            "Ltd" => Some("Limited"),
+            _ if word.eq_ignore_ascii_case("vs") => Some("versus"),
+            _ if word.eq_ignore_ascii_case("etc") => Some("et cetera"),
+            _ if word.eq_ignore_ascii_case("approx") => Some("approximately"),
+            _ => None,
+        };
+        if let Some(repl) = always_repl {
+            let buf = out.get_or_insert_with(|| String::with_capacity(n + 16));
+            buf.push_str(&s[last..start]);
+            buf.push_str(repl);
+            if repl == "et cetera" && starts_new_sentence(&s[end..]) {
+                buf.push('.');
+            }
+            i = end;
+            last = end;
+            continue;
+        }
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last..]);
+            buf
+        }
+        None => s.to_string(),
+    }
+}
+
+pub fn normalize_en(text: &str, american: bool) -> String {
     let t = en_tables();
     let cfg = en_hard_cfg();
-    let neg_word = if matches!(variety, Some("en-GB") | Some("en-AU")) {
-        "minus"
-    } else {
-        "negative"
-    };
+    let neg_word = if american { "negative" } else { "minus" };
 
     // 0. Unicode minus, URLs/emails/filenames/versions, numeric dates
     let s = normalize_unicode_minus(text);
     let s = normalize_web_files_versions(&s, cfg);
-    let s = normalize_numeric_dates(&s, cfg, true);
+    let s = normalize_numeric_dates(&s, cfg, american);
 
     // 1. Phone numbers (US 3-3-4 first for exact backward compatibility, then intl/UK/EU/codes/IDs)
-    let s = t
-        .re_phone
-        .replace_all(&s, |c: &Captures| {
-            format!(
-                "{}, {}, {}",
-                en_digits_to_words(&c[1]),
-                en_digits_to_words(&c[2]),
-                en_digits_to_words(&c[3])
-            )
-        })
-        .into_owned();
-    let s = normalize_codes_and_phones(&s, cfg);
-    let s = normalize_zero_padded_hyphen_codes(&s, cfg);
+    let s = if has_ascii_digit(&s) || s.contains('#') {
+        let s = if s.bytes().filter(u8::is_ascii_digit).count() >= 10 {
+            t.re_phone
+                .replace_all(&s, |c: &Captures| {
+                    format!(
+                        "{}, {}, {}",
+                        en_digits_to_words(&c[1]),
+                        en_digits_to_words(&c[2]),
+                        en_digits_to_words(&c[3])
+                    )
+                })
+                .into_owned()
+        } else {
+            s
+        };
+        let s = normalize_codes_and_phones(&s, cfg);
+        normalize_zero_padded_hyphen_codes(&s, cfg)
+    } else {
+        s
+    };
 
     // 1.5. Unicode superscript powers (`10⁻¹²`, `10⁶`, `2²`, `2³`)
     let s = normalize_superscript_powers(&s, |base, neg, exp| {
@@ -974,90 +1298,124 @@ where
     });
 
     // 2. Durations (2h 15), Time ranges (14:00-16:00), Times (HH:MM [am/pm] and H AM/PM)
-    let s = t
-        .re_duration_hm
-        .replace_all(&s, |c: &Captures| {
-            let h: i128 = c[1].parse().unwrap_or(0);
-            let m: i128 = c[2].parse().unwrap_or(0);
-            let h_unit = if h == 1 { "hour" } else { "hours" };
-            let m_w = if m == 0 {
-                String::new()
+    let s = if has_ascii_digit(&s) {
+        let s = if s.bytes().any(|b| matches!(b, b'h' | b'H')) {
+            t.re_duration_hm
+                .replace_all(&s, |c: &Captures| {
+                    let h: i128 = c[1].parse().unwrap_or(0);
+                    let m: i128 = c[2].parse().unwrap_or(0);
+                    let h_unit = if h == 1 { "hour" } else { "hours" };
+                    let m_w = if m == 0 {
+                        String::new()
+                    } else {
+                        format!(" {}", en_int_to_words(m, "negative"))
+                    };
+                    format!("{} {h_unit}{m_w}", en_int_to_words(h, "negative"))
+                })
+                .into_owned()
+        } else {
+            s
+        };
+        let s = if s.contains(':') {
+            let s = if s.bytes().any(|b| matches!(b, b'-' | 0xE2)) {
+                t.re_time_range
+                    .replace_all(&s, |c: &Captures| {
+                        format!("{}:{} to {}:{}", &c[1], &c[2], &c[3], &c[4])
+                    })
+                    .into_owned()
             } else {
-                format!(" {}", en_int_to_words(m, "negative"))
+                s
             };
-            format!("{} {h_unit}{m_w}", en_int_to_words(h, "negative"))
-        })
-        .into_owned();
-    let s = t
-        .re_time_range
-        .replace_all(&s, |c: &Captures| {
-            format!("{}:{} to {}:{}", &c[1], &c[2], &c[3], &c[4])
-        })
-        .into_owned();
-    let s = replace_bounded(
-        &t.re_time,
-        &s,
-        |src, _, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
-        |c| {
-            let hh: i128 = c[1].parse().unwrap_or(0);
-            let mm: i128 = c[2].parse().unwrap_or(0);
-            let ampm = c.get(3).map(|m| m.as_str());
-            let hw = en_int_to_words(hh, "negative");
-            let mut out = if mm == 0 {
-                if ampm.is_none() {
-                    format!("{hw} o'clock")
-                } else {
-                    hw
-                }
-            } else if mm < 10 {
-                format!("{hw} oh {}", EN_ONES[mm as usize])
-            } else {
-                format!("{hw} {}", en_int_to_words(mm, "negative"))
-            };
-            if let Some(ap) = ampm {
-                let suf = if ap.to_ascii_lowercase().starts_with('a') {
-                    "A M"
-                } else {
-                    "P M"
-                };
-                out.push(' ');
-                out.push_str(suf);
-            }
-            out
-        },
-    );
-    let s = replace_bounded(
-        &t.re_hour_ampm,
-        &s,
-        |src, _, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
-        |c| {
-            let hh: i128 = c[1].parse().unwrap_or(0);
-            let suf = if c[2].to_ascii_lowercase().starts_with('a') {
-                "A M"
-            } else {
-                "P M"
-            };
-            format!("{} {suf}", en_int_to_words(hh, "negative"))
-        },
-    );
+            replace_bounded(
+                &t.re_time,
+                &s,
+                |src, _, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
+                |c| {
+                    let hh: i128 = c[1].parse().unwrap_or(0);
+                    let mm: i128 = c[2].parse().unwrap_or(0);
+                    let ampm = c.get(3).map(|m| m.as_str());
+                    let hw = en_int_to_words(hh, "negative");
+                    let mut out = if mm == 0 {
+                        if ampm.is_none() {
+                            format!("{hw} o'clock")
+                        } else {
+                            hw
+                        }
+                    } else if mm < 10 {
+                        format!("{hw} oh {}", EN_ONES[mm as usize])
+                    } else {
+                        format!("{hw} {}", en_int_to_words(mm, "negative"))
+                    };
+                    if let Some(ap) = ampm {
+                        let suf = if ap.to_ascii_lowercase().starts_with('a') {
+                            "A M"
+                        } else {
+                            "P M"
+                        };
+                        out.push(' ');
+                        out.push_str(suf);
+                        let m = c.get(0).unwrap();
+                        if ampm_ends_sentence(ap, &s[..m.start()], &s[m.end()..]) {
+                            out.push('.');
+                        }
+                    }
+                    out
+                },
+            )
+        } else {
+            s
+        };
+        if has_digit_ampm(&s) {
+            replace_bounded(
+                &t.re_hour_ampm,
+                &s,
+                |src, _, end| !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric()),
+                |c| {
+                    let hh: i128 = c[1].parse().unwrap_or(0);
+                    let suf = if c[2].to_ascii_lowercase().starts_with('a') {
+                        "A M"
+                    } else {
+                        "P M"
+                    };
+                    let m = c.get(0).unwrap();
+                    let dot = if ampm_ends_sentence(&c[2], &s[..m.start()], &s[m.end()..]) {
+                        "."
+                    } else {
+                        ""
+                    };
+                    format!("{} {suf}{dot}", en_int_to_words(hh, "negative"))
+                },
+            )
+        } else {
+            s
+        }
+    } else {
+        s
+    };
 
     // 2.5. Currency ranges ($40-60), numeric ranges (3-5, 80-100 km/h, 9-5), and basic math
-    let s = t
-        .re_currency_range
-        .replace_all(&s, |c: &Captures| {
-            let plur = match &c[1] {
-                "$" => "dollars",
-                "€" => "euros",
-                "£" => "pounds",
-                _ => "yen",
-            };
-            format!(
-                "{} to {} {plur}",
-                en_decimal_to_words(&c[2], neg_word),
-                en_decimal_to_words(&c[3], neg_word)
-            )
-        })
-        .into_owned();
+    let has_cur_sym = s
+        .bytes()
+        .any(|b| matches!(b, b'$' | 0xC2 | 0xE2 | 0xEF));
+    let s = if has_cur_sym && has_ascii_digit(&s) && s.bytes().any(|b| matches!(b, b'-' | 0xE2)) {
+        t.re_currency_range
+            .replace_all(&s, |c: &Captures| {
+                let plur = match &c[1] {
+                    "$" => "dollars",
+                    "€" => "euros",
+                    "£" => "pounds",
+                    _ => "yen",
+                };
+                format!(
+                    "{} to {} {plur}",
+                    en_decimal_to_words(&c[2], neg_word),
+                    en_decimal_to_words(&c[3], neg_word)
+                )
+            })
+            .into_owned()
+    } else {
+        s
+    };
     let s = normalize_numeric_ranges(&s, "to", false, en_decimal_default);
     const EN_MATH: MathFracWords = MathFracWords {
         and_half: "and a half",
@@ -1078,346 +1436,354 @@ where
     let s = normalize_fractions_and_math(&s, &EN_MATH, false);
 
     // 3. Currencies
-    let s = replace_bounded(
-        &t.re_currency,
-        &s,
-        |src, start, _| !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash),
-        |c| {
-            let sign = c.get(1).map(|m| m.as_str());
-            let cur_pref = c.get(2).map(|m| m.as_str());
-            let sym = &c[3];
-            let int_part = &c[4];
-            let frac_part = c.get(5).map(|m| m.as_str());
-            let scale_raw = c.get(6).map(|m| m.as_str());
-            let prefix = match sign {
-                Some("-") => format!("{neg_word} "),
-                Some("+") => "plus ".to_string(),
-                _ => String::new(),
-            };
-            let cur_adj = match cur_pref.map(|p| p.to_ascii_uppercase()).as_deref() {
-                Some("US") => "U S ",
-                Some("CA") => "Canadian ",
-                Some("AU") => "Australian ",
-                Some("HK") => "Hong Kong ",
-                Some("NZ") => "New Zealand ",
-                _ => "",
-            };
-            let (sing, plur, sub_s, sub_p) = match sym {
-                "$" => ("dollar", "dollars", "cent", "cents"),
-                "€" => ("euro", "euros", "cent", "cents"),
-                "£" => ("pound", "pounds", "penny", "pence"),
-                _ => ("yen", "yen", "", ""),
-            };
-            let n_int: i128 = int_part.replace(',', "").parse().unwrap_or(0);
-            if let Some(sc_raw) = scale_raw {
-                let sc_lower = sc_raw.to_ascii_lowercase();
-                let sc = match sc_lower.as_str() {
-                    "k" | "thousand" => "thousand",
-                    "m" | "million" => "million",
-                    "b" | "bn" | "billion" => "billion",
-                    "tn" | "trillion" => "trillion",
-                    other => other,
+    let s = if has_cur_sym && has_ascii_digit(&s) {
+        replace_bounded(
+            &t.re_currency,
+            &s,
+            |src, start, _| !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash),
+            |c| {
+                let sign = c.get(1).map(|m| m.as_str());
+                let cur_pref = c.get(2).map(|m| m.as_str());
+                let sym = &c[3];
+                let int_part = &c[4];
+                let frac_part = c.get(5).map(|m| m.as_str());
+                let scale_raw = c.get(6).map(|m| m.as_str());
+                let prefix = match sign {
+                    Some("-") => format!("{neg_word} "),
+                    Some("+") => "plus ".to_string(),
+                    _ => String::new(),
                 };
-                let num_str = match frac_part {
-                    Some(fp) => format!("{int_part}.{fp}"),
-                    None => int_part.to_string(),
+                let cur_adj = match cur_pref.map(|p| p.to_ascii_uppercase()).as_deref() {
+                    Some("US") => "U S ",
+                    Some("CA") => "Canadian ",
+                    Some("AU") => "Australian ",
+                    Some("HK") => "Hong Kong ",
+                    Some("NZ") => "New Zealand ",
+                    _ => "",
                 };
-                return format!(
-                    "{prefix}{} {sc} {cur_adj}{plur}",
-                    en_decimal_to_words(&num_str, neg_word),
-                );
-            }
-            if let Some(fp) = frac_part {
-                if !sub_p.is_empty() && fp.len() == 2 {
-                    let cents: i128 = fp.parse().unwrap_or(0);
-                    let unit = if n_int == 1 { sing } else { plur };
-                    if cents == 0 {
-                        return format!(
-                            "{prefix}{} {cur_adj}{unit}",
-                            en_int_to_words(n_int, neg_word)
-                        );
-                    }
-                    let c_unit = if cents == 1 { sub_s } else { sub_p };
-                    if n_int == 0 {
-                        return format!("{prefix}{} {c_unit}", en_int_to_words(cents, neg_word));
-                    }
+                let (sing, plur, sub_s, sub_p) = match sym {
+                    "$" => ("dollar", "dollars", "cent", "cents"),
+                    "€" => ("euro", "euros", "cent", "cents"),
+                    "£" => ("pound", "pounds", "penny", "pence"),
+                    _ => ("yen", "yen", "", ""),
+                };
+                let n_int: i128 = int_part.replace(',', "").parse().unwrap_or(0);
+                if let Some(sc_raw) = scale_raw {
+                    let sc_lower = sc_raw.to_ascii_lowercase();
+                    let sc = match sc_lower.as_str() {
+                        "k" | "thousand" => "thousand",
+                        "m" | "million" => "million",
+                        "b" | "bn" | "billion" => "billion",
+                        "tn" | "trillion" => "trillion",
+                        other => other,
+                    };
+                    let num_str = match frac_part {
+                        Some(fp) => format!("{int_part}.{fp}"),
+                        None => int_part.to_string(),
+                    };
                     return format!(
-                        "{prefix}{} {cur_adj}{unit} and {} {c_unit}",
-                        en_int_to_words(n_int, neg_word),
-                        en_int_to_words(cents, neg_word)
+                        "{prefix}{} {sc} {cur_adj}{plur}",
+                        en_decimal_to_words(&num_str, neg_word),
                     );
                 }
-                return format!(
-                    "{prefix}{} {cur_adj}{plur}",
-                    en_decimal_to_words(&format!("{int_part}.{fp}"), neg_word)
-                );
-            }
-            let unit = if n_int == 1 { sing } else { plur };
-            format!(
-                "{prefix}{} {cur_adj}{unit}",
-                en_int_to_words(n_int, neg_word)
-            )
-        },
-    );
+                if let Some(fp) = frac_part {
+                    if !sub_p.is_empty() && fp.len() == 2 {
+                        let cents: i128 = fp.parse().unwrap_or(0);
+                        let unit = if n_int == 1 { sing } else { plur };
+                        if cents == 0 {
+                            return format!(
+                                "{prefix}{} {cur_adj}{unit}",
+                                en_int_to_words(n_int, neg_word)
+                            );
+                        }
+                        let c_unit = if cents == 1 { sub_s } else { sub_p };
+                        if n_int == 0 {
+                            return format!(
+                                "{prefix}{} {c_unit}",
+                                en_int_to_words(cents, neg_word)
+                            );
+                        }
+                        return format!(
+                            "{prefix}{} {cur_adj}{unit} and {} {c_unit}",
+                            en_int_to_words(n_int, neg_word),
+                            en_int_to_words(cents, neg_word)
+                        );
+                    }
+                    return format!(
+                        "{prefix}{} {cur_adj}{plur}",
+                        en_decimal_to_words(&format!("{int_part}.{fp}"), neg_word)
+                    );
+                }
+                let unit = if n_int == 1 { sing } else { plur };
+                format!(
+                    "{prefix}{} {cur_adj}{unit}",
+                    en_int_to_words(n_int, neg_word)
+                )
+            },
+        )
+    } else {
+        s
+    };
 
     // 4. Percentages
-    let s = replace_bounded(
-        &t.re_percent,
-        &s,
-        |src, start, _| !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash),
-        |c| {
-            let num = match c.get(2) {
-                Some(fp) => format!("{}.{}", &c[1], fp.as_str()),
-                None => c[1].to_string(),
-            };
-            format!("{} percent", en_decimal_to_words(&num, neg_word))
-        },
-    );
+    let s = if s.contains('%') && has_ascii_digit(&s) {
+        replace_bounded(
+            &t.re_percent,
+            &s,
+            |src, start, _| !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash),
+            |c| {
+                let num = match c.get(2) {
+                    Some(fp) => format!("{}.{}", &c[1], fp.as_str()),
+                    None => c[1].to_string(),
+                };
+                format!("{} percent", en_decimal_to_words(&num, neg_word))
+            },
+        )
+    } else {
+        s
+    };
 
     // 4.5. Contextual month/day abbreviations and date day ordinals
     let s = expand_en_calendar_abbrevs(&s, t);
 
-    // 5. Ordinals
-    let s = t
-        .re_ordinal
-        .replace_all(&s, |c: &Captures| {
-            let n: i128 = c[1].parse().unwrap_or(0);
-            en_ordinal_to_words(n)
-        })
-        .into_owned();
-
-    // 6. Decades
-    let s = t
-        .re_decade
-        .replace_all(&s, |c: &Captures| {
-            let yr: i128 = c[1].parse().unwrap_or(0);
-            let (hi, lo) = (yr / 100, yr % 100);
-            if lo == 0 {
-                format!("{} hundreds", en_int_to_words(hi, "negative"))
-            } else {
-                let tens = EN_TENS[(lo / 10) as usize];
-                let pl = if let Some(stem) = tens.strip_suffix('y') {
-                    format!("{stem}ies")
+    // 5-8. Ordinals, Decades, Number + unit, Compound units
+    let s = if has_ascii_digit(&s) {
+        let s = if s.bytes().any(|b| {
+            matches!(b, b's' | b'S' | b'n' | b'N' | b'r' | b'R' | b't' | b'T')
+        }) {
+            t.re_ordinal
+                .replace_all(&s, |c: &Captures| {
+                    let n: i128 = c[1].parse().unwrap_or(0);
+                    en_ordinal_to_words(n)
+                })
+                .into_owned()
+        } else {
+            s
+        };
+        let s = if s.contains("0s") {
+            t.re_decade
+                .replace_all(&s, |c: &Captures| {
+                    let yr: i128 = c[1].parse().unwrap_or(0);
+                    let (hi, lo) = (yr / 100, yr % 100);
+                    if lo == 0 {
+                        format!("{} hundreds", en_int_to_words(hi, "negative"))
+                    } else {
+                        let tens = EN_TENS[(lo / 10) as usize];
+                        let pl = if let Some(stem) = tens.strip_suffix('y') {
+                            format!("{stem}ies")
+                        } else {
+                            format!("{tens}s")
+                        };
+                        format!("{} {pl}", en_int_to_words(hi, "negative"))
+                    }
+                })
+                .into_owned()
+        } else {
+            s
+        };
+        replace_bounded(
+            &t.re_num_unit,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                    && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
+            },
+            |c| {
+                let num_s = &c[1];
+                let unit = c.get(2).or_else(|| c.get(3)).unwrap().as_str();
+                let &(sing, plur) = t.units_sp.get(unit).unwrap();
+                let val_f: f64 = num_s.replace(',', "").parse().unwrap_or(0.0);
+                let words = en_decimal_to_words(num_s, neg_word);
+                let label = if (val_f.abs() - 1.0).abs() < 1e-9 {
+                    sing
                 } else {
-                    format!("{tens}s")
+                    plur
                 };
-                format!("{} {pl}", en_int_to_words(hi, "negative"))
-            }
-        })
-        .into_owned();
-
-    // 7. Number + unit
-    let s = replace_bounded(
-        &t.re_num_unit,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
-                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
-        },
-        |c| {
-            let num_s = &c[1];
-            let unit = c.get(2).or_else(|| c.get(3)).unwrap().as_str();
-            let &(sing, plur) = t.units_sp.get(unit).unwrap();
-            let val_f: f64 = num_s.replace(',', "").parse().unwrap_or(0.0);
-            let words = en_decimal_to_words(num_s, neg_word);
-            let label = if (val_f.abs() - 1.0).abs() < 1e-9 {
-                sing
-            } else {
-                plur
-            };
-            format!("{words} {label}")
-        },
-    );
+                format!("{words} {label}")
+            },
+        )
+    } else {
+        s
+    };
 
     // 8. Standalone compound units
-    let s = t
-        .re_unit_compound
-        .replace_all(&s, |c: &Captures| {
-            t.compound_units
-                .get(c[1].to_ascii_lowercase().as_str())
-                .copied()
-                .unwrap_or(&c[1])
-                .to_string()
-        })
-        .into_owned();
+    let has_bare_speed = |s: &str| {
+        s.as_bytes()
+            .windows(3)
+            .any(|w| w.eq_ignore_ascii_case(b"mph") || w.eq_ignore_ascii_case(b"kph"))
+    };
+    let s = if s.contains('/') || has_bare_speed(&s) {
+        t.re_unit_compound
+            .replace_all(&s, |c: &Captures| {
+                t.compound_units
+                    .get(c[1].to_ascii_lowercase().as_str())
+                    .copied()
+                    .unwrap_or(&c[1])
+                    .to_string()
+            })
+            .into_owned()
+    } else {
+        s
+    };
 
     // 9. Contextual abbreviations
-    let mut s = s;
-    for (re, repl, cond) in &t.re_title_abbrevs {
-        s = replace_bounded(
-            re,
-            &s,
-            |src, start, end| match cond {
-                TitleCond::Always => true,
-                TitleCond::FollowedByUpper => {
-                    let rest = &src[end..];
-                    let trimmed = rest.trim_start();
-                    rest.len() > trimmed.len()
-                        && trimmed
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_uppercase())
-                }
-                TitleCond::StreetSuffix => {
-                    prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric())
-                        && match next_char(src, end) {
-                            None => true,
-                            Some(c) => c.is_whitespace() || matches!(c, ',' | ';' | ':' | ')'),
-                        }
-                }
-                TitleCond::FollowedByDigit => {
-                    let rest = src[end..].trim_start();
-                    rest.chars().next().is_some_and(|c| c.is_ascii_digit())
-                }
-                TitleCond::NotFollowedByAlnum => {
-                    !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
-                }
-            },
-            |_| (*repl).to_string(),
-        );
-    }
+    let s = expand_en_title_abbrevs(&s);
 
     // 10. Acronyms, dotted initialisms, alphanumeric codes
-    let alpha_words: Vec<&str> = t.re_alpha2.find_iter(&s).map(|m| m.as_str()).collect();
-    let shouted = alpha_words.len() >= 3
-        && (alpha_words
-            .iter()
-            .filter(|w| w.chars().all(|c| c.is_ascii_uppercase()))
-            .count() as f64
-            / alpha_words.len() as f64)
-            >= 0.6;
-
-    let s = t
-        .re_dotted_init
-        .replace_all(&s, |c: &Captures| {
-            let letters: String = c[0].chars().filter(|&ch| ch != '.').collect();
-            spell_out(&letters)
-        })
-        .into_owned();
-    let s = t
-        .re_alnum
-        .replace_all(&s, |c: &Captures| {
-            t.alnum_map.get(&c[1]).copied().unwrap_or(&c[1]).to_string()
-        })
-        .into_owned();
-    let s = replace_bounded(
-        &t.re_unit_code_ctx,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
-                && !next_char(src, end).is_some_and(is_ascii_alnum_or_slash)
-        },
-        |c| {
-            let label = &c[1];
-            if let (Some(digits), Some(letter)) = (c.get(2), c.get(3)) {
-                format!(
-                    "{label} {} {}",
-                    en_unit_code_digits_to_words(digits.as_str()),
-                    letter.as_str()
-                )
-            } else {
-                let letter = c.get(4).unwrap().as_str();
-                let digits = c.get(5).unwrap().as_str();
-                format!("{label} {letter} {}", en_unit_code_digits_to_words(digits))
-            }
-        },
-    );
-    let s = normalize_short_model_codes(&s, cfg);
-    let s = t
-        .re_allcaps
-        .replace_all(&s, |c: &Captures| {
-            let w = &c[1];
-            if t.pronounceable.contains(w) {
-                return w.to_string();
-            }
-            if t.initialisms.contains(w) {
-                if shouted && matches!(w, "ID" | "US" | "VS") {
+    let shouted = has_two_adjacent_upper(&s) && is_shouted_sentence(&s);
+    let s = if s.contains('.') && s.bytes().any(|b| b.is_ascii_uppercase()) {
+        t.re_dotted_init
+            .replace_all(&s, |c: &Captures| {
+                let letters: String = c[0].chars().filter(|&ch| ch != '.').collect();
+                spell_out(&letters)
+            })
+            .into_owned()
+    } else {
+        s
+    };
+    let s = if has_ascii_digit(&s) {
+        let s = t
+            .re_alnum
+            .replace_all(&s, |c: &Captures| {
+                t.alnum_map.get(&c[1]).copied().unwrap_or(&c[1]).to_string()
+            })
+            .into_owned();
+        let s = replace_bounded(
+            &t.re_unit_code_ctx,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                    && !next_char(src, end).is_some_and(is_ascii_alnum_or_slash)
+            },
+            |c| {
+                let label = &c[1];
+                if let (Some(digits), Some(letter)) = (c.get(2), c.get(3)) {
+                    format!(
+                        "{label} {} {}",
+                        en_unit_code_digits_to_words(digits.as_str()),
+                        letter.as_str()
+                    )
+                } else {
+                    let letter = c.get(4).unwrap().as_str();
+                    let digits = c.get(5).unwrap().as_str();
+                    format!("{label} {letter} {}", en_unit_code_digits_to_words(digits))
+                }
+            },
+        );
+        normalize_short_model_codes(&s, cfg)
+    } else {
+        s
+    };
+    let s = if has_two_adjacent_upper(&s) {
+        t.re_allcaps
+            .replace_all(&s, |c: &Captures| {
+                let w = &c[1];
+                if t.pronounceable.contains(w) {
                     return w.to_string();
                 }
-                return spell_out(w);
-            }
-            if shouted || t.short_caps.contains(w) {
-                return w.to_string();
-            }
-            if is_known_word(w) || is_known_word(&w.to_ascii_lowercase()) {
-                return w.to_string();
-            }
-            if !w
-                .chars()
-                .any(|ch| matches!(ch, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'))
-            {
-                return spell_out(w);
-            }
-            w.to_string()
-        })
-        .into_owned();
+                if t.initialisms.contains(w) {
+                    if shouted && matches!(w, "ID" | "US" | "VS") {
+                        return w.to_string();
+                    }
+                    return spell_out(w);
+                }
+                if shouted || t.short_caps.contains(w) {
+                    return w.to_string();
+                }
+                if !w
+                    .chars()
+                    .any(|ch| matches!(ch, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'))
+                {
+                    return spell_out(w);
+                }
+                w.to_string()
+            })
+            .into_owned()
+    } else {
+        s
+    };
 
     // 11. 24/7 and simple fractions (1/2, 3/4, ...)
-    let s = t.re_24_7.replace_all(&s, "twenty-four seven").into_owned();
-    let s = replace_bounded(
-        &t.re_fraction,
-        &s,
-        |src, start, end| {
-            let bad_prev = start >= 2
-                && src.as_bytes()[start - 1] == b'/'
-                && src.as_bytes()[start - 2].is_ascii_digit();
-            let bad_next = next_char(src, end) == Some('/');
-            !bad_prev && !bad_next
-        },
-        |c| {
-            let num: i128 = c[1].parse().unwrap_or(1);
-            let den: i128 = c[2].parse().unwrap_or(2);
-            let (sing, plur) = match den {
-                2 => ("half", "halves"),
-                3 => ("third", "thirds"),
-                4 => ("quarter", "quarters"),
-                5 => ("fifth", "fifths"),
-                6 => ("sixth", "sixths"),
-                8 => ("eighth", "eighths"),
-                _ => ("tenth", "tenths"),
-            };
-            format!(
-                "{} {}",
-                en_int_to_words(num, "negative"),
-                if num == 1 { sing } else { plur }
-            )
-        },
-    );
+    let s = if s.contains('/') && has_ascii_digit(&s) {
+        let s = if s.contains("24/7") {
+            t.re_24_7.replace_all(&s, "twenty-four seven").into_owned()
+        } else {
+            s
+        };
+        replace_bounded(
+            &t.re_fraction,
+            &s,
+            |src, start, end| {
+                let bad_prev = start >= 2
+                    && src.as_bytes()[start - 1] == b'/'
+                    && src.as_bytes()[start - 2].is_ascii_digit();
+                let bad_next = next_char(src, end) == Some('/');
+                !bad_prev && !bad_next
+            },
+            |c| {
+                let num: i128 = c[1].parse().unwrap_or(1);
+                let den: i128 = c[2].parse().unwrap_or(2);
+                let (sing, plur) = match den {
+                    2 => ("half", "halves"),
+                    3 => ("third", "thirds"),
+                    4 => ("quarter", "quarters"),
+                    5 => ("fifth", "fifths"),
+                    6 => ("sixth", "sixths"),
+                    8 => ("eighth", "eighths"),
+                    _ => ("tenth", "tenths"),
+                };
+                format!(
+                    "{} {}",
+                    en_int_to_words(num, "negative"),
+                    if num == 1 { sing } else { plur }
+                )
+            },
+        )
+    } else {
+        s
+    };
 
     // 12. Remaining numbers, decimals, bare years (1500..=2099)
-    let s = replace_bounded(
-        &t.re_number,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
-                && !next_char(src, end).is_some_and(is_ascii_alnum_or_slash)
-        },
-        |c| {
-            let int_part = &c[1];
-            if let Some(fp) = c.get(2) {
-                return en_decimal_to_words(&format!("{int_part}.{}", fp.as_str()), neg_word);
-            }
-            if !int_part.contains(',') && !int_part.starts_with(['-', '+']) && int_part.len() == 4 {
-                if let Ok(yr) = int_part.parse::<i128>() {
-                    if (1500..=2099).contains(&yr) {
-                        return en_year_to_words(yr);
+    let s = if has_ascii_digit(&s) {
+        replace_bounded(
+            &t.re_number,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(is_ascii_alnum_or_slash)
+                    && !next_char(src, end).is_some_and(is_ascii_alnum_or_slash)
+            },
+            |c| {
+                let int_part = &c[1];
+                if let Some(fp) = c.get(2) {
+                    return en_decimal_to_words(&format!("{int_part}.{}", fp.as_str()), neg_word);
+                }
+                if !int_part.contains(',')
+                    && !int_part.starts_with(['-', '+'])
+                    && int_part.len() == 4
+                {
+                    if let Ok(yr) = int_part.parse::<i128>() {
+                        if (1500..=2099).contains(&yr) {
+                            return en_year_to_words(yr);
+                        }
                     }
                 }
-            }
-            let pos = int_part.starts_with('+');
-            let clean = int_part.replace(',', "");
-            let n: i128 = clean.parse().unwrap_or(0);
-            if n.abs() >= 1_000_000_000_000_000 {
-                return en_digits_to_words(int_part);
-            }
-            let words = en_int_to_words(n, neg_word);
-            if pos {
-                format!("plus {words}")
-            } else {
-                words
-            }
-        },
-    );
+                let pos = int_part.starts_with('+');
+                let clean = int_part.replace(',', "");
+                let n: i128 = clean.parse().unwrap_or(0);
+                if n.unsigned_abs() >= 1_000_000_000_000_000 {
+                    return en_digits_to_words(int_part);
+                }
+                let words = en_int_to_words(n, neg_word);
+                if pos {
+                    format!("plus {words}")
+                } else {
+                    words
+                }
+            },
+        )
+    } else {
+        s
+    };
 
     collapse_ws(&s)
 }

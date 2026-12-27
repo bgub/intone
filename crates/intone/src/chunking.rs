@@ -1,8 +1,5 @@
 //! Multilingual abbreviation-, quote-, conjunction-, and markup-aware sentence and clause chunking for TTS.
 
-use regex::Regex;
-use std::sync::OnceLock;
-
 /// Pause / boundary strength after an emitted [`Chunk`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakKind {
@@ -31,22 +28,23 @@ pub struct Chunk {
     pub break_after: BreakKind,
 }
 
-/// Configuration for [`crate::chunk`].
+/// Chunk sizes for [`chunk`](crate::chunk) and [`StreamChunker`](crate::StreamChunker).
+///
+/// A plain number works wherever a config is expected and sets `max_chars`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkConfig {
-    /// Maximum length budget per chunk (Unicode chars by default, or duration-weighted units when
-    /// `weighted` is `true`). Default: `280`.
+    /// Longest chunk, measured with [`spoken_len`]: characters, with CJK syllables counting 2.5×.
+    /// Never undercounts, so it also holds as a plain character limit. Default: `280`.
     pub max_chars: usize,
-    /// Minimum length before emitting a chunk; shorter fragments are merged with the next sentence
-    /// in the same paragraph if they still fit within `max_chars`. Default: `0`.
-    pub min_chars: usize,
-    /// Emit one sentence per chunk when `true`, or greedily pack sentences up to `max_chars` when `false`.
-    pub by_sentence: bool,
-    /// When `true`, weight CJK/Hangul syllables at 2.5× Latin characters ([`spoken_len`]) so
-    /// `max_chars` approximates consistent spoken duration across scripts. Default: `false`.
-    pub weighted: bool,
-    /// Optional domain-specific abbreviations (e.g. `["Art.", "q.d.", "ст."]`) that will not
-    /// trigger sentence splits when followed by a period. Default: empty.
+    /// Merge sentences in the same paragraph until a chunk is at least this long.
+    ///
+    /// Several values form a ramp: the first applies to chunk 1, the second to chunk 2, and the
+    /// last to all later chunks. Set it to `max_chars` to pack chunks as full as possible.
+    /// Default: `None`, meaning `[0]` (one sentence per chunk) for [`chunk`](crate::chunk) and
+    /// `[20, 60, 120]` for [`StreamChunker`](crate::StreamChunker), where a short first chunk
+    /// gets audio started sooner.
+    pub min_chars: Option<Vec<usize>>,
+    /// Extra abbreviations that don't end a sentence (e.g. `["Art.", "q.d.", "ст."]`).
     pub abbreviations: Vec<String>,
 }
 
@@ -54,9 +52,7 @@ impl Default for ChunkConfig {
     fn default() -> Self {
         Self {
             max_chars: 280,
-            min_chars: 0,
-            by_sentence: true,
-            weighted: false,
+            min_chars: None,
             abbreviations: Vec::new(),
         }
     }
@@ -69,6 +65,11 @@ impl From<usize> for ChunkConfig {
             ..Self::default()
         }
     }
+}
+
+/// Minimum length for the chunk at `index` in a `min_chars` ramp.
+pub(crate) fn ramp_at(ramp: &[usize], index: usize) -> usize {
+    ramp.get(index).or(ramp.last()).copied().unwrap_or(0)
 }
 
 #[inline]
@@ -170,45 +171,53 @@ pub(crate) fn trailing_break(s: &str, default: BreakKind) -> BreakKind {
     }
 }
 
-fn non_term_abbrev_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?:^|[\s(\["“‘«])(?:Mr|Mrs|Ms|Dr|Prof|Sr|St|Mt|vs|No|Fig|Vol|Ch|Sec|pp|p|e\.g|i\.e|Jan|Feb|Mar|Apr|Aug|Sept|Sep|Oct|Nov|Dec|z\.B|d\.h|u\.a|bzw|ca|Nr|Str|Mio|Mrd|Hr|Fr|M|Mme|Mlle|Ste|av|bd|env|ex|cf|Sra|Srta|Dra|Ud|Uds|pág|núm|Av|Sig|Dott|Ing|Avv|např|tj|tzv|č|ul|mgr|inż|np|tzn|dhr|mevr|bijv|o\.a|blz|kr|t\.ex|bl\.a|г|гг|ул|д|кв|т\.е|млн|млрд|тыс|грн|руб|см|им|[A-Z])\.$"#,
-        )
-        .unwrap()
-    })
-}
-
-fn closable_abbrev_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?:^|[\s(\["“‘«])(?:etc|Inc|Ltd|Co|Jr|U\.S|U\.K|ecc|atd|itp|itd|osv|т\.д|т\.п|a\.m|p\.m)\.$"#,
-        )
-        .unwrap()
-    })
-}
-
-fn matches_extra_abbrev(span: &str, extra_abbrevs: &[String]) -> bool {
-    if extra_abbrevs.is_empty() {
-        return false;
-    }
+#[inline]
+fn last_token_before_dot(span: &str) -> &str {
     let Some(body) = span.strip_suffix('.') else {
-        return false;
+        return "";
     };
-    let last_tok = body
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '‘' | '«'))
+    body.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '‘' | '«'))
         .next()
-        .unwrap_or("");
-    if last_tok.is_empty() {
+        .unwrap_or("")
+}
+
+#[inline]
+fn is_non_term_abbrev(tok: &str) -> bool {
+    if tok.len() == 1 && tok.as_bytes()[0].is_ascii_uppercase() {
+        return true;
+    }
+    matches!(
+        tok,
+        "Mr" | "Mrs" | "Ms" | "Dr" | "Prof" | "Sr" | "St" | "Mt" | "vs" | "No" | "Fig" | "Vol"
+            | "Ch" | "Sec" | "pp" | "p" | "e.g" | "i.e" | "Jan" | "Feb" | "Mar" | "Apr" | "Aug"
+            | "Sept" | "Sep" | "Oct" | "Nov" | "Dec" | "z.B" | "d.h" | "u.a" | "bzw" | "ca"
+            | "Nr" | "Str" | "Mio" | "Mrd" | "Hr" | "Fr" | "M" | "Mme" | "Mlle" | "Ste" | "av"
+            | "bd" | "env" | "ex" | "cf" | "Sra" | "Srta" | "Dra" | "Ud" | "Uds" | "pág"
+            | "núm" | "Av" | "Sig" | "Dott" | "Ing" | "Avv" | "např" | "tj" | "tzv" | "č"
+            | "ul" | "mgr" | "inż" | "np" | "tzn" | "dhr" | "mevr" | "bijv" | "o.a" | "blz"
+            | "kr" | "t.ex" | "bl.a" | "г" | "гг" | "ул" | "д" | "кв" | "т.е" | "млн" | "млрд"
+            | "тыс" | "грн" | "руб" | "см" | "им"
+    )
+}
+
+#[inline]
+fn is_closable_abbrev(tok: &str) -> bool {
+    matches!(
+        tok,
+        "etc" | "Inc" | "Ltd" | "Co" | "Jr" | "U.S" | "U.K" | "ecc" | "atd" | "itp" | "itd"
+            | "osv" | "т.д" | "т.п" | "a.m" | "p.m"
+    )
+}
+
+fn matches_extra_abbrev(tok: &str, extra_abbrevs: &[String]) -> bool {
+    if tok.is_empty() || extra_abbrevs.is_empty() {
         return false;
     }
     extra_abbrevs.iter().any(|raw| {
         let abbrev = raw.trim().trim_end_matches('.');
         !abbrev.is_empty()
-            && (last_tok.eq_ignore_ascii_case(abbrev)
-                || (!abbrev.is_ascii() && last_tok.to_lowercase() == abbrev.to_lowercase()))
+            && (tok.eq_ignore_ascii_case(abbrev)
+                || (!abbrev.is_ascii() && tok.to_lowercase() == abbrev.to_lowercase()))
     })
 }
 
@@ -255,9 +264,12 @@ pub(crate) fn sentence_cut_pos(
     }
     if c == '.' {
         let span = &text[span_start..end];
-        if non_term_abbrev_re().is_match(span)
-            || matches_extra_abbrev(span, extra_abbrevs)
-            || (next_is_lower && closable_abbrev_re().is_match(span))
+        let tok = last_token_before_dot(span);
+        // Normalized "3 p.m." reads "three P M.", where "M" isn't someone's initial.
+        let spoken_ampm = span.ends_with(" A M.") || span.ends_with(" P M.");
+        if (is_non_term_abbrev(tok) && !spoken_ampm)
+            || matches_extra_abbrev(tok, extra_abbrevs)
+            || (next_is_lower && is_closable_abbrev(tok))
         {
             return None;
         }
@@ -396,40 +408,49 @@ fn fit<'a, E>(
     fit(text[start..].trim(), level + 1, max, count, out)
 }
 
-/// Split text into `(chunk_text, is_paragraph_end)` pairs using a custom unit counter.
-pub fn split<E>(
-    text: &str,
-    max: usize,
-    by_sentence: bool,
-    min: usize,
-    count: impl FnMut(&str) -> Result<usize, E>,
-) -> Result<Vec<(String, bool)>, E> {
-    let chunks = chunk_with_breaks(text, max, by_sentence, min, count)?;
-    Ok(chunks
-        .into_iter()
-        .map(|c| (c.text, c.break_after == BreakKind::Paragraph))
-        .collect())
+#[inline]
+fn is_cjk_no_space(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x303F // CJK Symbols and Punctuation (。、「」『』etc.)
+        | 0x3040..=0x30FF // Hiragana + Katakana
+        | 0x3400..=0x4DBF // CJK Ext A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0xFF01..=0xFF60 // Fullwidth ASCII punctuation (！，：；？（）etc.)
+    )
 }
 
-/// Split text into rich [`Chunk`]s with trailing [`BreakKind`] hints.
+#[inline]
+fn is_cjk_fullwidth_punct(c: char) -> bool {
+    matches!(
+        c,
+        '。' | '！' | '？' | '，' | '、' | '；' | '：' | '」' | '』' | '）' | '】' | '》'
+    )
+}
+
+#[inline]
+fn needs_space_between(left: &str, right: &str) -> bool {
+    let Some(last) = left.chars().next_back() else {
+        return false;
+    };
+    let Some(first) = right.chars().next() else {
+        return false;
+    };
+    if is_cjk_fullwidth_punct(last) || is_cjk_fullwidth_punct(first) {
+        return false;
+    }
+    !(is_cjk_no_space(last) && is_cjk_no_space(first))
+}
+
+/// Split already-normalized text into [`Chunk`]s, measuring length with `count`.
 ///
-/// Blank lines (`\n\n`) mark paragraph boundaries (`BreakKind::Paragraph`); single newlines inside
-/// a paragraph are treated as soft wraps.
-pub fn chunk_with_breaks<E>(
+/// Blank lines (`\n\n`) end a paragraph; single newlines inside one are soft wraps.
+/// `ramp` holds the minimum lengths described on [`ChunkConfig::min_chars`].
+pub(crate) fn split<E>(
     text: &str,
     max: usize,
-    by_sentence: bool,
-    min: usize,
-    count: impl FnMut(&str) -> Result<usize, E>,
-) -> Result<Vec<Chunk>, E> {
-    chunk_with_breaks_abbrevs(text, max, by_sentence, min, &[], count)
-}
-
-pub(crate) fn chunk_with_breaks_abbrevs<E>(
-    text: &str,
-    max: usize,
-    by_sentence: bool,
-    min: usize,
+    ramp: &[usize],
     extra_abbrevs: &[String],
     mut count: impl FnMut(&str) -> Result<usize, E>,
 ) -> Result<Vec<Chunk>, E> {
@@ -448,8 +469,13 @@ pub(crate) fn chunk_with_breaks_abbrevs<E>(
                 cur.push_str(unit);
                 continue;
             }
-            if !by_sentence || count(&cur)? < min {
-                let combined = format!("{cur} {unit}");
+            if count(&cur)? < ramp_at(ramp, chunks.len()) {
+                let sep = if needs_space_between(&cur, unit) {
+                    " "
+                } else {
+                    ""
+                };
+                let combined = format!("{cur}{sep}{unit}");
                 if count(&combined)? <= max {
                     cur = combined;
                     continue;
@@ -478,15 +504,15 @@ pub(crate) fn chunk_with_breaks_abbrevs<E>(
     Ok(chunks)
 }
 
-/// Convenience wrapper splitting by Unicode scalar character count (`s.chars().count()`).
-pub fn split_by_chars(
+/// [`split`] measured with [`spoken_len`].
+pub(crate) fn split_spoken(
     text: &str,
-    max_chars: usize,
-    by_sentence: bool,
-    min_chars: usize,
-) -> Vec<(String, bool)> {
-    split(text, max_chars, by_sentence, min_chars, |s| {
-        Ok::<_, ()>(s.chars().count())
+    max: usize,
+    ramp: &[usize],
+    extra_abbrevs: &[String],
+) -> Vec<Chunk> {
+    split(text, max, ramp, extra_abbrevs, |s| {
+        Ok::<_, std::convert::Infallible>(spoken_len(s))
     })
     .unwrap()
 }
@@ -495,27 +521,31 @@ pub fn split_by_chars(
 mod tests {
     use super::*;
 
+    fn by_chars(text: &str, max: usize) -> Vec<Chunk> {
+        split_spoken(text, max, &[], &[])
+    }
+
     #[test]
     fn long_words_and_quotes() {
-        let chunks = split_by_chars("\"Hello.\" \"World!\"", 12, true, 0);
+        let chunks = by_chars("\"Hello.\" \"World!\"", 12);
         assert_eq!(chunks.len(), 2);
-        let chunks = split_by_chars("abcdefghijklmno", 5, true, 0);
+        let chunks = by_chars("abcdefghijklmno", 5);
         assert_eq!(chunks.len(), 3);
-        assert!(chunks.iter().all(|(c, _)| c.chars().count() <= 5));
+        assert!(chunks.iter().all(|c| c.text.chars().count() <= 5));
     }
 
     #[test]
     fn dialogue_quote_attribution_stays_attached() {
-        let chunks = split_by_chars("\"Wait!\" she shouted. \"Come in.\"", 100, true, 0);
+        let chunks = by_chars("\"Wait!\" she shouted. \"Come in.\"", 100);
         assert_eq!(chunks.len(), 2, "{chunks:?}");
-        assert_eq!(chunks[0].0, "\"Wait!\" she shouted.");
-        assert_eq!(chunks[1].0, "\"Come in.\"");
+        assert_eq!(chunks[0].text, "\"Wait!\" she shouted.");
+        assert_eq!(chunks[1].text, "\"Come in.\"");
     }
 
     #[test]
     fn conjunction_split_prefers_before_conjunction() {
         let s = "The engineering team built a brand new system and shipped it to every customer.";
-        let chunks = chunk_with_breaks(s, 55, true, 0, |x| Ok::<_, ()>(x.chars().count())).unwrap();
+        let chunks = by_chars(s, 55);
         assert_eq!(chunks.len(), 2, "{chunks:?}");
         assert_eq!(chunks[0].text, "The engineering team built a brand new system");
         assert_eq!(chunks[1].text, "and shipped it to every customer.");
@@ -537,41 +567,31 @@ mod tests {
             "В 2026 г. открылась новая станция.",
             "The U.S. economy grew strongly.",
         ] {
-            let chunks = split_by_chars(sample, 100, true, 0);
+            let chunks = by_chars(sample, 100);
             assert_eq!(chunks.len(), 1, "unexpected split for: {sample} -> {chunks:?}");
         }
 
-        let chunks = split_by_chars("I live in the U.S. Next sentence starts here.", 100, true, 0);
+        let chunks = by_chars("I live in the U.S. Next sentence starts here.", 100);
         assert_eq!(chunks.len(), 2, "{chunks:?}");
-        assert_eq!(chunks[0].0, "I live in the U.S.");
-        assert_eq!(chunks[1].0, "Next sentence starts here.");
+        assert_eq!(chunks[0].text, "I live in the U.S.");
+        assert_eq!(chunks[1].text, "Next sentence starts here.");
     }
 
     #[test]
     fn cjk_quote_continuation_does_not_strand_particle() {
-        let chunks = split_by_chars("「こんにちは。」と言った。次の文です。", 100, true, 0);
+        let chunks = by_chars("「こんにちは。」と言った。次の文です。", 100);
         assert_eq!(chunks.len(), 2, "{chunks:?}");
-        assert_eq!(chunks[0].0, "「こんにちは。」と言った。");
-        assert_eq!(chunks[1].0, "次の文です。");
+        assert_eq!(chunks[0].text, "「こんにちは。」と言った。");
+        assert_eq!(chunks[1].text, "次の文です。");
     }
 
     #[test]
     fn soft_wrap_vs_blank_line_paragraphs() {
-        let soft = chunk_with_breaks(
-            "The quick brown fox\njumps over the lazy dog.",
-            100,
-            true,
-            0,
-            |s| Ok::<_, ()>(s.chars().count()),
-        )
-        .unwrap();
+        let soft = by_chars("The quick brown fox\njumps over the lazy dog.", 100);
         assert_eq!(soft.len(), 1);
         assert_eq!(soft[0].text, "The quick brown fox jumps over the lazy dog.");
 
-        let paras = chunk_with_breaks("First paragraph.\n\nSecond paragraph.", 100, true, 0, |s| {
-            Ok::<_, ()>(s.chars().count())
-        })
-        .unwrap();
+        let paras = by_chars("First paragraph.\n\nSecond paragraph.", 100);
         assert_eq!(paras.len(), 2);
         assert_eq!(paras[0].break_after, BreakKind::Paragraph);
         assert_eq!(paras[1].break_after, BreakKind::None);
@@ -581,7 +601,7 @@ mod tests {
     fn balanced_split_avoids_tiny_tail() {
         let sentence = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen";
         let chunks =
-            chunk_with_breaks(sentence, 60, true, 0, |s| Ok::<_, ()>(s.chars().count())).unwrap();
+            by_chars(sentence, 60);
         assert_eq!(chunks.len(), 2, "{chunks:?}");
         assert!(chunks[0].text.len() >= 35 && chunks[1].text.len() >= 35, "{chunks:?}");
     }
@@ -589,14 +609,30 @@ mod tests {
     #[test]
     fn does_not_split_inside_tags_or_ipa() {
         let s = r#"Say [Pokka](/pˈoʊkə/) <break time="500ms"/> right now. Next!"#;
-        let chunks = chunk_with_breaks(s, 36, true, 0, |x| Ok::<_, ()>(x.chars().count())).unwrap();
+        let chunks = by_chars(s, 36);
         assert!(chunks.iter().all(|c| !c.text.contains("[Pokka](") || c.text.contains("(/pˈoʊkə/)")));
         assert!(chunks.iter().all(|c| !c.text.contains("<break") || c.text.contains("/>")));
     }
 
     #[test]
     fn count_errors_propagate() {
-        let err = split("Hello world.", 5, true, 0, |_| Err("boom"));
+        let err = split("Hello world.", 5, &[], &[], |_| Err("boom"));
         assert_eq!(err, Err("boom"));
+    }
+
+    #[test]
+    fn cjk_sentence_merge_does_not_insert_space() {
+        let zh = split_spoken("今天天气真好。明天也要早起。", 120, &[80], &[]);
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].text, "今天天气真好。明天也要早起。");
+
+        let ja = split_spoken("こんにちは。お元気ですか。", 120, &[80], &[]);
+        assert_eq!(ja.len(), 1);
+        assert_eq!(ja[0].text, "こんにちは。お元気ですか。");
+
+        // Korean uses spaces between sentences
+        let ko = split_spoken("안녕하세요. 반갑습니다.", 120, &[80], &[]);
+        assert_eq!(ko.len(), 1);
+        assert_eq!(ko[0].text, "안녕하세요. 반갑습니다.");
     }
 }

@@ -105,13 +105,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "intone-cli"
-version = "0.1.0"
-dependencies = [
- "intone",
-]
-
-[[package]]
 name = "intone-py"
 version = "0.1.0"
 dependencies = [

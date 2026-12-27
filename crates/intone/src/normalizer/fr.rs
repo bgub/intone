@@ -690,7 +690,7 @@ pub fn normalize_fr(text: &str) -> String {
             }
             let clean = strip_space_seps(ip);
             let n: i128 = clean.parse().unwrap_or(0);
-            if n.abs() >= 1_000_000_000_000 {
+            if n.unsigned_abs() >= 1_000_000_000_000 {
                 return fr_digits_to_words(&clean);
             }
             fr_int_to_words(n)

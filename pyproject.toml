@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.8,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -7,7 +7,8 @@ name = "intone"
 version = "0.1.0"
 description = "Fast, zero-ML-dependency multilingual TTS text normalizer, markup/tag handler, pronunciation lexicon, sentence chunker, and compact English POS tagger"
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "crates/intone/assets/LICENSES.md"]
 requires-python = ">=3.9"
 authors = [{ name = "Ben Gubler" }]
 keywords = ["tts", "text-normalization", "speech", "nlp", "pos-tagger", "ipa", "ssml"]
@@ -25,9 +26,6 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Speech",
     "Topic :: Text Processing :: Linguistic",
 ]
-
-[project.scripts]
-intone = "intone.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/bgub/intone"

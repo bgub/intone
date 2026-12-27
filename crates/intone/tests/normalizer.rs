@@ -1,15 +1,11 @@
-use intone::{is_supported_language, normalize, normalize_with, NormalizeOptions};
-use regex::Regex;
+use intone::is_supported_language;
+
+fn normalize(text: &str, lang: &str) -> String {
+    intone::normalize(text, lang).unwrap()
+}
 
 fn norm_en(s: &str) -> String {
-    normalize_with(
-        s,
-        "en",
-        &NormalizeOptions {
-            variety: Some("en-US"),
-            ..Default::default()
-        },
-    )
+    normalize(s, "en-US")
 }
 
 #[test]
@@ -72,11 +68,11 @@ fn unit_code_normalization_and_preservations() {
 fn calendar_abbreviation_and_date_normalization() {
     assert_eq!(
         norm_en("Meeting on Mon, Oct. 15, 2026 at 3:30 PM."),
-        "Meeting on Monday, October fifteenth, twenty twenty-six at three thirty P M"
+        "Meeting on Monday, October fifteenth, twenty twenty-six at three thirty P M."
     );
     assert_eq!(
         norm_en("Meeting on Mon Oct 15 at 3pm."),
-        "Meeting on Monday October fifteenth at three P M"
+        "Meeting on Monday October fifteenth at three P M."
     );
     assert_eq!(
         norm_en("Born Jan 3rd, 1998 and graduated Dec 2026."),
@@ -136,7 +132,7 @@ fn hard_text_en_fr_es_pt_de() {
     );
     assert_eq!(
         norm_en("Refund of €42 for order #773102 was issued on 09/10."),
-        "Refund of forty-two euros for order number seven seven three one zero two was issued on October ninth."
+        "Refund of forty-two euros for order number seven seven three one zero two was issued on September tenth."
     );
     assert_eq!(
         norm_en("Your flight BA-2490 departs at 07:05 from gate B12."),
@@ -220,7 +216,7 @@ fn hard_text_en_fr_es_pt_de() {
     // DE
     assert_eq!(
         normalize("Der Zug fährt um 14:30 Uhr von Gleis 3 ab und braucht 2 Std. 15 Min.", "de"),
-        "Der Zug fährt um vierzehn Uhr dreißig von Gleis drei ab und braucht zwei Stunden fünfzehn Minuten"
+        "Der Zug fährt um vierzehn Uhr dreißig von Gleis drei ab und braucht zwei Stunden fünfzehn Minuten."
     );
     assert_eq!(
         normalize("Leisten Sie bis zum 15.11.2026 eine Anzahlung von 250 €, um Zimmer 201 zu reservieren.", "de"),
@@ -299,12 +295,12 @@ fn czech_issue_3_normalization() {
         cs("Dne 1. 5. 2024"),
         "Dne prvního května dva tisíce dvacet čtyři"
     );
-    assert_eq!(cs("Od 3. do 7. 6."), "Od třetího do sedmého června");
+    assert_eq!(cs("Od 3. do 7. 6."), "Od třetího do sedmého června.");
     assert_eq!(cs("V roce 1989"), "V roce devatenáct set osmdesát devět");
     assert_eq!(cs("V 90. letech"), "V devadesátých letech");
     assert_eq!(
         cs("V 1. pol. 19. stol."),
-        "V první polovině devatenáctého století"
+        "V první polovině devatenáctého století."
     );
     assert_eq!(cs("Podpora 24/7"), "Podpora dvacet čtyři sedm");
     assert_eq!(
@@ -318,7 +314,7 @@ fn czech_issue_3_normalization() {
     assert_eq!(cs("Se 40 dětmi"), "Se čtyřiceti dětmi");
     assert_eq!(cs("O 2 ženách"), "O dvou ženách");
     assert_eq!(cs("Na 1. místě"), "Na prvním místě");
-    assert_eq!(cs("Za Karla IV."), "Za Karla Čtvrtého");
+    assert_eq!(cs("Za Karla IV."), "Za Karla Čtvrtého.");
     assert_eq!(cs("2. světová válka"), "druhá světová válka");
     assert_eq!(cs("3× denně"), "třikrát denně");
     assert_eq!(cs("2,5× denně"), "dvaapůlkrát denně");
@@ -412,14 +408,7 @@ fn superscript_powers_across_languages() {
         "ten to the negative twelve and ten to the power of six and two cubed"
     );
     assert_eq!(
-        normalize_with(
-            "10⁻¹²",
-            "en",
-            &NormalizeOptions {
-                variety: Some("en-GB"),
-                ..Default::default()
-            }
-        ),
+        normalize("10⁻¹²", "en-GB"),
         "ten to the minus twelve"
     );
     assert_eq!(
@@ -498,7 +487,7 @@ fn italian_russian_arabic_thai_normalization() {
     );
     assert_eq!(
         th("10, 11, 20, 21, 101, 33.3%, 25°C, 14:30 น."),
-        "สิบ, สิบเอ็ด, ยี่สิบ, ยี่สิบเอ็ด, หนึ่งร้อยเอ็ด, สามสิบสามจุดสามเปอร์เซ็นต์, ยี่สิบห้าองศาเซลเซียส, สิบสี่นาฬิกาสามสิบนาที"
+        "สิบ, สิบเอ็ด, ยี่สิบ, ยี่สิบเอ็ด, หนึ่งร้อยเอ็ด, สามสิบสามจุดสามเปอร์เซ็นต์, ยี่สิบห้าองศาเซลเซียส, สิบสี่นาฬิกาสามสิบนาที."
     );
     assert_eq!(th("10⁻¹² และ 3D"), "สิบยกกำลังลบสิบสอง และ 3D");
 }
@@ -633,18 +622,115 @@ fn standalone_options_and_supported_languages() {
     assert!(is_supported_language("hi"));
     assert!(is_supported_language("ja"));
     assert!(!is_supported_language("el"));
-    assert_eq!(normalize("٣٠%", "el"), "٣٠%");
+    assert!(is_supported_language("pt-BR"));
+    assert!(!is_supported_language("auto"));
+}
 
-    let ssml = Regex::new(r"<[^>]+>").unwrap();
-    let opts = NormalizeOptions {
-        variety: Some("en-US"),
-        preserve_patterns: &[&ssml],
-        ..Default::default()
-    };
-    assert_eq!(
-        normalize_with(r#"Wait <break time="500ms"/> for $2.50."#, "en", &opts),
-        r#"Wait <break time="500ms"/> for two dollars and fifty cents."#
-    );
+#[test]
+fn regional_tags_normalize_and_unknown_languages_fail() {
+    assert_eq!(normalize("It costs $5", "EN"), "It costs five dollars");
+    assert_eq!(normalize("It costs $5", "en-GB"), "It costs five dollars");
+    assert_eq!(normalize("Custa R$ 5", "pt-BR"), normalize("Custa R$ 5", "pt"));
+    assert_eq!(normalize("价格5元", "zh_CN"), normalize("价格5元", "zh"));
+    assert_eq!(normalize("價錢5蚊", "zh-HK"), normalize("價錢5蚊", "yue"));
+
+    for lang in ["fi", "english", ""] {
+        let err = intone::normalize("It costs $5", lang).unwrap_err();
+        assert!(err.to_string().contains("'auto'"), "{err}");
+    }
+}
+
+#[test]
+fn english_date_order_follows_region() {
+    for us in ["en", "en-US"] {
+        assert_eq!(normalize("04/05/2026", us), "April fifth, twenty twenty-six");
+        assert_eq!(normalize("on 3/14", us), "on March fourteenth");
+        assert_eq!(normalize("on 08/27", us), "on August twenty-seventh");
+    }
+    assert_eq!(normalize("04/05/2026", "en-GB"), "May fourth, twenty twenty-six");
+    assert_eq!(normalize("on 3/4", "en-GB"), "on April third");
+    assert_eq!(normalize("on 09/10", "en-GB"), "on October ninth");
+
+    // A field over 12 must be the day, whatever the region
+    for lang in ["en-US", "en-GB"] {
+        for date in ["12/31/1999", "31/12/1999"] {
+            assert_eq!(
+                normalize(date, lang),
+                "December thirty-first, nineteen ninety-nine"
+            );
+        }
+    }
+    assert_eq!(normalize("12/31/1999", "fr"), normalize("31/12/1999", "fr"));
+
+    // Not dates
+    assert_eq!(normalize("99/99/1999", "en"), "99/99/1999");
+    assert!(!normalize("scored 12/20", "en").contains("December"));
+    assert!(!normalize("card 08/27", "en").contains("August"));
+    assert!(!normalize("open 24/7", "en").contains("July"));
+}
+
+/// An abbreviation's dot can also end the sentence, so expanding it must not lose the pause.
+#[test]
+fn final_periods_survive_abbreviations() {
+    for (lang, text, want) in [
+        ("en", "We leave at 3:45 PM.", "We leave at three forty-five P M."),
+        ("en", "We leave at 3 p.m.", "We leave at three P M."),
+        ("en", "He works at Acme Inc.", "He works at Acme Incorporated."),
+        ("en", "She lives in the U.S.", "She lives in the U S."),
+        ("en", "I live on Main St.", "I live on Main Street."),
+        ("en", "\"We close at 5 p.m.\"", "\"We close at five P M.\""),
+        ("de", "Äpfel usw.", "Äpfel und so weiter."),
+        ("es", "Manzanas, etc.", "Manzanas, etcétera."),
+        ("ru", "Это стоит 5 руб.", "Это стоит пять рублей."),
+        ("uk", "Це 5 грн.", "Це п'ять гривень."),
+        // Mid-text, only when a new sentence starts.
+        ("en", "Come at 3 PM. Then we eat.", "Come at three P M. Then we eat."),
+        ("en", "Come at 3 p.m. Then we eat.", "Come at three P M. Then we eat."),
+        ("en", "\"Come by 3:30 p.m.\" She left.", "\"Come by three thirty P M.\" She left."),
+        ("en", "At 3 PM... we left.", "At three P M... we left."),
+        ("en", "Bring apples, etc. We need them.", "Bring apples, et cetera. We need them."),
+        ("en", "The 8 a.m. Zoom call is off.", "The eight A M Zoom call is off."),
+        ("en", "Join us at 8 a.m. Monday at work.", "Join us at eight A M Monday at work."),
+        ("en", "It airs at 9 p.m. Pacific time.", "It airs at nine P M Pacific time."),
+        ("en", "From 9 a.m. to 5 p.m. daily", "From nine A M to five P M daily"),
+        ("en", "At 9 a.m., is it 3 p.m.?", "At nine A M, is it three P M?"),
+        // Nothing to restore.
+        ("en", "It costs $5.", "It costs five dollars."),
+        ("en", "It costs $5", "It costs five dollars"),
+    ] {
+        assert_eq!(normalize(text, lang), want, "{lang}: {text}");
+    }
+}
+
+/// Each of these sliced a string in the middle of a multi-byte character and panicked.
+#[test]
+fn multibyte_text_next_to_ascii_does_not_panic() {
+    // Looking for "st"/"nd"/"rd"/"th" after a day number.
+    assert_eq!(normalize("Sep 7zł", "en"), "Sep 7zł");
+    assert_eq!(normalize("Dec 20P漢", "en"), "Dec 20P漢");
+
+    // Case-insensitive `[A-Za-z]` also matches `ſ` (long s) and `K` (Kelvin sign).
+    for lang in intone::SUPPORTED_LANGUAGES {
+        for text in ["https://ſ1A.com", "ſ1a.pdf", "www.\u{212A}1A.com/ſ2B"] {
+            normalize(text, lang);
+        }
+    }
+}
+
+#[test]
+fn i128_min_does_not_overflow() {
+    for lang in intone::SUPPORTED_LANGUAGES {
+        for unit in ["", " %", " kr", " mg", " h", " Kč", " zł"] {
+            normalize(&format!("{}{unit}", i128::MIN), lang);
+        }
+    }
+}
+
+#[test]
+fn czech_zero_in_oblique_cases_does_not_overflow() {
+    assert_eq!(normalize("x = 0", "cs"), "x se rovná nule");
+    assert_eq!(normalize("bez 0", "cs"), "bez nuly");
+    assert_eq!(normalize("před 0", "cs"), "před nulou");
 }
 
 #[test]
@@ -764,4 +850,22 @@ fn spanish_issue6_edge_cases() {
         es("Empieza con ISO 100, apertura f/8 y velocidad de 1/250 s para Luna llena."),
         "Empieza con ISO cien, apertura efe ocho y velocidad de uno sobre doscientos cincuenta segundos para Luna llena."
     );
+}
+
+/// The byte-level fast paths must not skip rules that need no digits or common ASCII symbols.
+#[test]
+fn fast_paths_keep_rare_rules() {
+    assert_eq!(normalize("24× faster", "en"), "twenty-four times faster");
+    assert_eq!(normalize("24× schneller", "de"), "vierundzwanzig mal schneller");
+    assert_eq!(normalize("Ticket #ZH", "en"), "Ticket number Z H");
+    assert_eq!(normalize("Speed in mph", "en"), "Speed in miles per hour");
+}
+
+#[test]
+fn strip_markdown_keeps_plain_indentation() {
+    use intone::strip_markdown;
+    assert_eq!(strip_markdown("  --mode q8"), "  --mode q8");
+    assert_eq!(strip_markdown("  - item"), "item");
+    assert_eq!(strip_markdown("> - **quoted** item"), "quoted item");
+    assert_eq!(strip_markdown("## A ` padded ` title"), "A  padded  title");
 }
