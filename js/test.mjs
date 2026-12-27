@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   chunk,
-  createStream,
   detectLanguage,
   EnPosTagger,
   isSupportedLanguage,
@@ -12,6 +11,7 @@ import {
   normalizerVersion,
   posTag,
   spokenLen,
+  StreamChunker,
   stripMarkdown,
   supportedLanguages,
   tokenizeEn,
@@ -42,7 +42,7 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
   );
 });
 
-test("functional pipeline with tags, lexicon, variety, preservePatterns, and knownEnWords", () => {
+test("functional pipeline with tags, lexicon, regional tag, preservePatterns, and knownEnWords", () => {
   const opts = {
     lang: "en",
     markdown: "strip",
@@ -65,8 +65,7 @@ test("functional pipeline with tags, lexicon, variety, preservePatterns, and kno
 
   assert.equal(
     normalize("HELLO {{USER_42}}, temperature is 10⁻¹².", {
-      lang: "en",
-      variety: "en-GB",
+      lang: "en-GB",
       preservePatterns: ["\\{\\{[^}]+\\}\\}"],
       knownEnWords: ["hello"],
     }),
@@ -74,7 +73,7 @@ test("functional pipeline with tags, lexicon, variety, preservePatterns, and kno
   );
 });
 
-test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJK, and custom abbreviations", () => {
+test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, CJK, and custom abbreviations", () => {
   const chunks = chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", { lang: "en", maxChars: 40 });
   assert.deepEqual(chunks, [
     { text: "Doctor Chen arrived at five dollars.", breakAfter: "paragraph" },
@@ -109,7 +108,6 @@ test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJ
   const zh = chunk("今天天气真好，我们去公园散步吧。明天也要早起去工作。", {
     lang: "zh",
     maxChars: 45,
-    weighted: true,
   });
   assert.equal(zh.length, 2);
 
@@ -124,11 +122,11 @@ test("chunking: paragraphs, dialogue quotes, conjunctions, minChars, weighted CJ
   );
 });
 
-test("incremental streaming chunker with schedule, reset, auto-lang, and abbreviations", () => {
-  const stream = createStream({
+test("incremental streaming chunker with ramp, reset, auto-lang, and abbreviations", () => {
+  const stream = new StreamChunker({
     lang: "en",
     markdown: "strip",
-    schedule: [15, 45, 90],
+    minChars: [15, 45, 90],
     maxChars: 180,
   });
   const emitted = [];
@@ -151,9 +149,9 @@ test("incremental streaming chunker with schedule, reset, auto-lang, and abbrevi
   assert.ok(joined.includes('"Wait!" she said.'), joined);
   stream.free();
 
-  const autoStream = createStream({
+  const autoStream = new StreamChunker({
     lang: "auto",
-    schedule: [5, 60],
+    minChars: [5, 60],
     abbreviations: ["Art."],
   });
   const de = [...autoStream.push("Guten Morgen, es kostet 12,50 €. "), ...autoStream.flush()];
@@ -180,7 +178,34 @@ test("English POS tagger (node wrapper + fromBytes error handling)", () => {
   assert.throws(() => EnPosTagger.fromBytes(new Uint8Array([1, 2, 3])));
 });
 
+test("languages, date order, default tags, and packing", () => {
+  assert.equal(normalize("Custa R$ 5", "pt-BR"), normalize("Custa R$ 5", "pt"));
+  assert.equal(normalize("04/05/2026", "en-US"), "April fifth, twenty twenty-six");
+  assert.equal(normalize("04/05/2026", "en-GB"), "May fourth, twenty twenty-six");
+
+  const tagged = '<break time="500ms"/> [pause=400ms] $5 (sighs) <sigh>';
+  assert.equal(
+    normalize(tagged),
+    '<break time="500ms"/> [pause=400ms] five dollars (sighs) <sigh>',
+  );
+  assert.equal(
+    normalize(tagged, { tags: { parenthesized: "strip", angleTags: "strip" } }),
+    '<break time="500ms"/> [pause=400ms] five dollars',
+  );
+
+  assert.deepEqual(
+    chunk("One. Two. Three. Four. Five. Six.", { maxChars: 18, minChars: 18 }).map((c) => c.text),
+    ["One. Two. Three.", "Four. Five. Six."],
+  );
+});
+
 test("invalid options reject cleanly", () => {
+  const unsupported = { name: "Error", message: /Unsupported language "english"/ };
+  assert.throws(() => normalize("hi", "english"), unsupported);
+  assert.throws(() => chunk("hi", { lang: "english" }), unsupported);
+  assert.throws(() => new StreamChunker("english"), unsupported);
+  assert.throws(() => normalize("hi", { tags: { angle_tags: "strip" } }), /angleTags/);
+  assert.throws(() => normalize("hi", { lexicon: { a: { spoken: "b", ipa: "c" } } }), /either/);
   assert.throws(() => normalize("hi", { markdown: "bogus" }));
   assert.throws(() => normalize("hi", { tags: { unknown: "strip" } }));
   assert.throws(() => normalize("hi", { tags: { bracketed: "parse" } }));

@@ -23,16 +23,15 @@ def build_parser() -> argparse.ArgumentParser:
         description="Fast multilingual TTS text normalizer, chunker, and English POS tagger.",
     )
     p.add_argument("text", nargs="*", help="Input text (reads stdin if omitted)")
-    p.add_argument("-l", "--lang", default="en", help="Target ISO-639 language code or 'auto' (default: en)")
-    p.add_argument("--variety", default=None, help="Regional variety (e.g. en-US, en-GB, en-AU)")
+    p.add_argument("-l", "--lang", default="en", help="Language code, regional tag (e.g. en-GB), or 'auto' (default: en)")
     p.add_argument("-m", "--markdown", action="store_true", help="Strip Markdown formatting")
     p.add_argument(
         "-t",
         "--tags",
         action="append",
         default=[],
-        metavar="PRESET:MODE",
-        help="Tag rule preset:mode (repeatable; e.g. bracketed:preserve, ssml:strip)",
+        metavar="KIND:MODE",
+        help="ssml|bracketed|angle_tags|parenthesized : preserve|strip|text (repeatable)",
     )
     p.add_argument(
         "-r",
@@ -40,14 +39,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="TERM=SPOKEN",
-        help="Case-insensitive spoken respelling override (repeatable)",
+        help="Spoken respelling override (repeatable)",
     )
     p.add_argument(
         "--ipa",
         action="append",
         default=[],
         metavar="TERM=IPA",
-        help="Case-sensitive IPA pronunciation override (repeatable)",
+        help="IPA pronunciation override (repeatable)",
     )
     p.add_argument(
         "--ipa-format",
@@ -56,9 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("-c", "--chunk", action="store_true", help="Split into TTS chunks")
     p.add_argument("--max-chars", type=int, default=280, help="Maximum length per chunk (default: 280)")
-    p.add_argument("--min-chars", type=int, default=0, help="Minimum length before flushing (default: 0)")
-    p.add_argument("--pack", action="store_true", help="Pack multiple sentences up to --max-chars")
-    p.add_argument("--weighted", action="store_true", help="Weight CJK/Hangul syllables at 2.5x Latin chars")
+    p.add_argument(
+        "--min-chars",
+        default=None,
+        metavar="N[,N...]",
+        help="Minimum length per chunk, or a ramp (default: 0; 20,60,120 with --stream)",
+    )
     p.add_argument(
         "--abbrev",
         action="append",
@@ -67,7 +69,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Custom non-splitting abbreviation (repeatable; e.g. Art., q.d.)",
     )
     p.add_argument("--stream", action="store_true", help="Stream-chunk line-by-line from stdin (or text)")
-    p.add_argument("--schedule", default=None, help="Comma-separated streaming ramp (default: 20,60,120)")
     p.add_argument("--detect", action="store_true", help="Detect language of input")
     p.add_argument("--pos", action="store_true", help="Run embedded English POS tagger")
     p.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -92,8 +93,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.tags:
             tags = {}
             for spec in args.tags:
-                preset, mode = _parse_kv(spec, ":", "PRESET:MODE")
-                tags[preset] = mode
+                kind, mode = _parse_kv(spec, ":", "KIND:MODE")
+                tags[kind] = mode
 
         lexicon: Optional[dict[str, Any]] = None
         if args.replace or args.ipa:
@@ -103,15 +104,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 lexicon[term] = spoken
             for spec in args.ipa:
                 term, ipa = _parse_kv(spec, "=", "TERM=IPA")
-                lexicon[term] = {"ipa": ipa, "case_sensitive": True}
+                lexicon[term] = {"ipa": ipa}
 
-        schedule: Optional[list[int]] = None
-        if args.schedule is not None:
-            schedule = [int(x.strip()) for x in args.schedule.split(",") if x.strip()]
+        min_chars: Optional[list[int]] = None
+        if args.min_chars is not None:
+            min_chars = [int(n) for n in args.min_chars.split(",")]
 
         common_kwargs: dict[str, Any] = dict(
             lang=args.lang,
-            variety=args.variety,
             markdown="strip" if args.markdown else "keep",
             tags=tags,
             lexicon=lexicon,
@@ -121,8 +121,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.stream:
             stream = intone.StreamChunker(
                 max_chars=args.max_chars,
-                schedule=schedule,
-                weighted=args.weighted,
+                min_chars=min_chars,
                 abbreviations=args.abbrev or None,
                 **common_kwargs,
             )
@@ -156,9 +155,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             chunks = intone.chunk(
                 text,
                 max_chars=args.max_chars,
-                min_chars=args.min_chars,
-                by_sentence=not args.pack,
-                weighted=args.weighted,
+                min_chars=min_chars,
                 abbreviations=args.abbrev or None,
                 **common_kwargs,
             )

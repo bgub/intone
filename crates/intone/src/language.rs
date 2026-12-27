@@ -1,7 +1,97 @@
-//! Zero-ML-dependency script + trigram/stopword language detection for all 25 supported languages.
+//! Language tags, plus zero-ML script + trigram/stopword detection for all 25 supported languages.
 
 use std::collections::HashSet;
+use std::fmt;
 use unicode_script::{Script, UnicodeScript};
+
+/// Primary codes of all supported languages. Regional tags such as `"en-GB"`, `"pt_BR"`, and
+/// `"zh-HK"` (Cantonese) are accepted wherever a language is expected.
+pub const SUPPORTED_LANGUAGES: &[&str] = &[
+    "en", "fr", "es", "pt", "de", "cs", "it", "ru", "uk", "pl", "nl", "sv", "tr", "ar", "fa", "ur",
+    "hi", "bn", "th", "vi", "id", "zh", "yue", "ja", "ko",
+];
+
+/// The requested language is neither supported nor `"auto"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedLanguage(String);
+
+impl fmt::Display for UnsupportedLanguage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Unsupported language {:?}; expected 'auto' or one of: {} (regional tags like 'en-GB' also work)",
+            self.0,
+            SUPPORTED_LANGUAGES.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedLanguage {}
+
+/// A supported language plus the only regional distinction the normalizers act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Locale {
+    pub lang: &'static str,
+    /// North American English conventions: month-first dates and "negative" numbers.
+    pub american: bool,
+}
+
+impl Locale {
+    fn new(lang: &'static str) -> Self {
+        Self {
+            lang,
+            american: lang == "en",
+        }
+    }
+
+    /// Parse a language tag case-insensitively. `None` means `"auto"`.
+    pub(crate) fn parse(tag: &str) -> Result<Option<Self>, UnsupportedLanguage> {
+        let unsupported = || UnsupportedLanguage(tag.to_string());
+        let lower = tag.to_ascii_lowercase();
+        if lower == "auto" {
+            return Ok(None);
+        }
+        let mut subtags = lower.split(['-', '_']);
+        let primary = subtags.next().unwrap_or_default();
+        let rest: Vec<&str> = subtags.collect();
+        if rest
+            .iter()
+            .any(|t| !(1..=8).contains(&t.len()) || !t.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err(unsupported());
+        }
+        let has = |options: &[&str]| rest.iter().any(|t| options.contains(t));
+        let primary = match primary {
+            "zh" if has(&["hk", "mo", "yue"]) => "yue",
+            "cmn" => "zh",
+            other => other,
+        };
+        let lang = SUPPORTED_LANGUAGES
+            .iter()
+            .find(|l| **l == primary)
+            .ok_or_else(unsupported)?;
+        let mut locale = Self::new(lang);
+        if locale.american {
+            let region = rest.iter().find(|t| t.len() == 2);
+            locale.american = region.is_none_or(|r| matches!(*r, "us" | "ca" | "ph"));
+        }
+        Ok(Some(locale))
+    }
+
+    /// Detect the locale of `text`, falling back to English.
+    pub(crate) fn detect(text: &str) -> Self {
+        Self::new(detect(text).unwrap_or("en"))
+    }
+
+    pub(crate) fn resolve(tag: &str, text: &str) -> Result<Self, UnsupportedLanguage> {
+        Ok(Self::parse(tag)?.unwrap_or_else(|| Self::detect(text)))
+    }
+}
+
+/// Whether `lang` (a code like `"en"` or a regional tag like `"en-GB"`) is supported.
+pub fn is_supported_language(lang: &str) -> bool {
+    matches!(Locale::parse(lang), Ok(Some(_)))
+}
 
 struct LatinProfile {
     lang: &'static str,
@@ -284,5 +374,30 @@ mod tests {
             assert_eq!(detect(text), Some(lang), "failed on {text:?}");
         }
         assert_eq!(detect("1234"), None);
+    }
+
+    #[test]
+    fn language_tags() {
+        let lang = |tag| Locale::parse(tag).unwrap().unwrap().lang;
+        for (tag, want) in [
+            ("EN", "en"),
+            ("en-GB", "en"),
+            ("pt_BR", "pt"),
+            ("zh-CN", "zh"),
+            ("zh-Hant-TW", "zh"),
+            ("cmn-Hans-CN", "zh"),
+            ("zh-HK", "yue"),
+            ("yue-HK", "yue"),
+        ] {
+            assert_eq!(lang(tag), want, "{tag}");
+        }
+        assert_eq!(Locale::parse("Auto"), Ok(None));
+        for tag in ["", "english", "fi", "en-", "en-GB!", "e"] {
+            assert!(Locale::parse(tag).is_err(), "{tag:?}");
+        }
+
+        let american = |tag| Locale::parse(tag).unwrap().unwrap().american;
+        assert!(american("en") && american("en-US") && american("en-Latn-US"));
+        assert!(!american("en-GB") && !american("en-au") && !american("de-US"));
     }
 }

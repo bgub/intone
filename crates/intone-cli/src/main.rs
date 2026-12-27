@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
 use intone::{
-    chunk, detect_language, normalize, pos_tag, Chunk, ChunkConfig, IpaFormat, Markdown, Options,
-    StreamChunker, StreamConfig, TagMode, TagPreset,
+    chunk, detect_language, normalize, pos::pos_tag, Chunk, ChunkConfig, Entry, IpaFormat, Markdown,
+    Options, StreamChunker, TagMode, UnsupportedLanguage,
 };
 use std::env;
+use std::error::Error;
 use std::io::{self, BufRead, Read, Write};
 use std::process::ExitCode;
 
@@ -16,21 +17,17 @@ Usage:
   echo \"Dr. Chen paid $12.50.\" | intone [OPTIONS]
 
 Options:
-  -l, --lang <CODE>        Target ISO-639 language code or 'auto' (default: en)
-      --variety <VAR>      Regional variety (e.g. en-US, en-GB, en-AU)
+  -l, --lang <CODE>        Language code, regional tag (e.g. en-GB), or 'auto' (default: en)
   -m, --markdown           Strip Markdown formatting (preserves inline [word](/ipa/))
-  -t, --tags <P:M>         Tag rule preset:mode (repeatable; e.g. bracketed:preserve, ssml:strip)
-  -r, --replace <K=V>      Case-insensitive spoken respelling override (repeatable)
-      --ipa <K=IPA>        Case-sensitive IPA override (repeatable)
+  -t, --tags <KIND:MODE>   ssml|bracketed|angle_tags|parenthesized : preserve|strip|text (repeatable)
+  -r, --replace <K=V>      Spoken respelling override (repeatable)
+      --ipa <K=IPA>        IPA override (repeatable)
       --ipa-format <FMT>   IPA format: markdown|ssml|slashes|raw|template (default: markdown)
   -c, --chunk              Split into TTS chunks
       --max-chars <N>      Maximum length per chunk (default: 280)
-      --min-chars <N>      Minimum length before flushing a chunk (default: 0)
-      --pack               Pack multiple sentences up to --max-chars
-      --weighted           Weight CJK/Hangul syllables at 2.5x Latin chars
+      --min-chars <N,...>  Minimum length per chunk, or a ramp (default: 0; 20,60,120 with --stream)
       --abbrev <WORD>      Custom non-splitting abbreviation (repeatable; e.g. Art., q.d.)
       --stream             Stream-chunk line-by-line from stdin (or positional text)
-      --schedule <LIST>    Comma-separated streaming ramp (default: 20,60,120)
       --detect             Detect language of input and print ISO-639 code
       --pos                Run embedded English POS tagger
       --json               Emit JSON output
@@ -45,12 +42,7 @@ struct Cli {
     detect_mode: bool,
     pos_mode: bool,
     json: bool,
-    max_chars: usize,
-    min_chars: usize,
-    by_sentence: bool,
-    weighted: bool,
-    abbreviations: Vec<String>,
-    schedule: Vec<usize>,
+    chunking: ChunkConfig,
     positional: Vec<String>,
 }
 
@@ -86,15 +78,7 @@ fn next_val(flag: &str, iter: &mut impl Iterator<Item = String>) -> Result<Strin
 }
 
 fn parse_args() -> Result<Option<Cli>, String> {
-    let mut cli = Cli {
-        opts: Options::default(),
-        max_chars: 280,
-        min_chars: 0,
-        by_sentence: true,
-        schedule: StreamConfig::default().schedule,
-        ..Default::default()
-    };
-
+    let mut cli = Cli::default();
     let mut args = env::args().skip(1);
     let mut raw_positional = false;
     while let Some(arg) = args.next() {
@@ -113,30 +97,27 @@ fn parse_args() -> Result<Option<Cli>, String> {
             }
             "--" => raw_positional = true,
             "-l" | "--lang" => cli.opts.lang = next_val(&arg, &mut args)?,
-            "--variety" => cli.opts.variety = Some(next_val(&arg, &mut args)?),
             "-m" | "--markdown" => cli.opts.markdown = Markdown::Strip,
             "-t" | "--tags" => {
                 let spec = next_val(&arg, &mut args)?;
-                let (preset, mode) = spec
+                let (kind, mode) = spec
                     .split_once(':')
-                    .ok_or_else(|| format!("Expected PRESET:MODE for {arg}, got {spec:?}"))?;
-                cli.opts
-                    .tags
-                    .push((preset.parse::<TagPreset>()?, mode.parse::<TagMode>()?));
+                    .ok_or_else(|| format!("Expected KIND:MODE for {arg}, got {spec:?}"))?;
+                cli.opts.tags.set(kind, mode.parse::<TagMode>()?)?;
             }
             "-r" | "--replace" => {
                 let spec = next_val(&arg, &mut args)?;
                 let (term, spoken) = spec
                     .split_once('=')
                     .ok_or_else(|| format!("Expected TERM=SPOKEN for {arg}, got {spec:?}"))?;
-                cli.opts.lexicon.replace_ci(term, spoken);
+                cli.opts.lexicon.insert(term, Entry::respell(spoken));
             }
             "--ipa" => {
                 let spec = next_val(&arg, &mut args)?;
                 let (term, ipa) = spec
                     .split_once('=')
                     .ok_or_else(|| format!("Expected TERM=IPA for {arg}, got {spec:?}"))?;
-                cli.opts.lexicon.ipa(term, ipa);
+                cli.opts.lexicon.insert(term, Entry::ipa(ipa));
             }
             "--ipa-format" => {
                 cli.opts.ipa_format = next_val(&arg, &mut args)?.parse::<IpaFormat>()?;
@@ -144,32 +125,21 @@ fn parse_args() -> Result<Option<Cli>, String> {
             "-c" | "--chunk" => cli.chunk_mode = true,
             "--max-chars" => {
                 let v = next_val(&arg, &mut args)?;
-                cli.max_chars = v
+                cli.chunking.max_chars = v
                     .parse::<usize>()
                     .map_err(|_| format!("Invalid integer for {arg}: {v:?}"))?;
             }
             "--min-chars" => {
                 let v = next_val(&arg, &mut args)?;
-                cli.min_chars = v
-                    .parse::<usize>()
-                    .map_err(|_| format!("Invalid integer for {arg}: {v:?}"))?;
-            }
-            "--pack" => cli.by_sentence = false,
-            "--weighted" => cli.weighted = true,
-            "--abbrev" => cli.abbreviations.push(next_val(&arg, &mut args)?),
-            "--stream" => cli.stream_mode = true,
-            "--schedule" => {
-                let v = next_val(&arg, &mut args)?;
-                cli.schedule = v
+                let ramp = v
                     .split(',')
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| {
-                        s.trim()
-                            .parse::<usize>()
-                            .map_err(|_| format!("Invalid schedule number: {s:?}"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|n| n.trim().parse::<usize>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| format!("Expected integers for {arg}, got {v:?}"))?;
+                cli.chunking.min_chars = Some(ramp);
             }
+            "--abbrev" => cli.chunking.abbreviations.push(next_val(&arg, &mut args)?),
+            "--stream" => cli.stream_mode = true,
             "--detect" => cli.detect_mode = true,
             "--pos" => cli.pos_mode = true,
             "--json" => cli.json = true,
@@ -202,17 +172,11 @@ fn emit_stream_chunks(chunks: &[Chunk], json: bool, out: &mut impl Write) -> io:
     out.flush()
 }
 
-fn run(cli: Cli) -> io::Result<()> {
+fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     let mut out = io::stdout().lock();
 
     if cli.stream_mode {
-        let cfg = StreamConfig {
-            max_chars: cli.max_chars,
-            schedule: cli.schedule,
-            weighted: cli.weighted,
-            abbreviations: cli.abbreviations,
-        };
-        let mut stream = StreamChunker::with_config(cfg, &cli.opts);
+        let mut stream = StreamChunker::new(cli.chunking, &cli.opts)?;
         if !cli.positional.is_empty() {
             let input = cli.positional.join(" ");
             let emitted = stream.push(&input);
@@ -228,7 +192,7 @@ fn run(cli: Cli) -> io::Result<()> {
             }
         }
         let tail = stream.flush();
-        return emit_stream_chunks(&tail, cli.json, &mut out);
+        return Ok(emit_stream_chunks(&tail, cli.json, &mut out)?);
     }
 
     let input = read_input(&cli.positional)?;
@@ -262,14 +226,7 @@ fn run(cli: Cli) -> io::Result<()> {
     }
 
     if cli.chunk_mode {
-        let cfg = ChunkConfig {
-            max_chars: cli.max_chars,
-            min_chars: cli.min_chars,
-            by_sentence: cli.by_sentence,
-            weighted: cli.weighted,
-            abbreviations: cli.abbreviations,
-        };
-        let chunks = chunk(&input, cfg, &cli.opts);
+        let chunks = chunk(&input, cli.chunking, &cli.opts)?;
         if cli.json {
             let items: Vec<String> = chunks.iter().map(format_chunk_json).collect();
             writeln!(out, "[{}]", items.join(","))?;
@@ -281,7 +238,7 @@ fn run(cli: Cli) -> io::Result<()> {
         return Ok(());
     }
 
-    let normalized = normalize(&input, &cli.opts);
+    let normalized = normalize(&input, &cli.opts)?;
     if cli.json {
         writeln!(out, "{}", json_quote(&normalized))?;
     } else {
@@ -294,10 +251,19 @@ fn main() -> ExitCode {
     match parse_args() {
         Ok(Some(cli)) => match run(cli) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(e)
+                if e.downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+            {
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("intone: {e}");
-                ExitCode::FAILURE
+                if e.is::<UnsupportedLanguage>() {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
             }
         },
         Ok(None) => ExitCode::SUCCESS,

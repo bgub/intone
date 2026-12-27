@@ -193,10 +193,10 @@ fn common_res() -> &'static CommonRes {
             r"\b(\d{2,6})/(\d{3,6})/(\d{1,6})\b"
         ).unwrap(),
         re_slash_date_full: Regex::new(
-            r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])/((?:19|20)\d{2})\b"
+            r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|[12]\d|3[01])/((?:19|20)\d{2})\b"
         ).unwrap(),
         re_slash_date_short: Regex::new(
-            r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|1[0-2])\b"
+            r"\b(0?[1-9]|[12]\d|3[01])/(0?[1-9]|[12]\d|3[01])\b"
         ).unwrap(),
         // Card expiry `MM/YY` (`08/27`, `11/29`)
         re_expiry_mmyy: Regex::new(
@@ -701,12 +701,25 @@ pub(crate) fn normalize_web_files_versions(text: &str, cfg: &HardTextLang) -> St
     )
 }
 
-/// Pass 2: Numeric dates (ISO `YYYY-MM-DD`, slash `DD/MM/YYYY` & `DD/MM`, `MM/YY` expiry,
+/// Read slash date fields as `(day, month)`. A field over 12 can only be the day, whatever the
+/// locale's usual order.
+fn slash_day_month(a: &str, b: &str, month_first: bool) -> Option<(u32, u32)> {
+    let (a, b) = (a.parse().ok()?, b.parse().ok()?);
+    let (day, month) = if month_first { (b, a) } else { (a, b) };
+    match (day, month) {
+        (_, 1..=12) => Some((day, month)),
+        (1..=12, _) => Some((month, day)),
+        _ => None,
+    }
+}
+
+/// Pass 2: Numeric dates (ISO `YYYY-MM-DD`, slash `DD/MM/YYYY` & `DD/MM` (`MM/DD` when
+/// `month_first`), `MM/YY` expiry,
 /// dot `DD.MM.YYYY` & `DD.MM.`, plus 3-part numeric slash references like `2026/0917/44`).
 pub(crate) fn normalize_numeric_dates(
     text: &str,
     cfg: &HardTextLang,
-    allow_en_mdy_fallback: bool,
+    month_first: bool,
 ) -> String {
     if !has_ascii_digit(text) || !text.bytes().any(|b| matches!(b, b'-' | b'/' | b'.')) {
         return text.to_string();
@@ -764,14 +777,10 @@ pub(crate) fn normalize_numeric_dates(
                     && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
             },
             |c| {
-                let a: u32 = c[1].parse().unwrap_or(1);
-                let b: u32 = c[2].parse().unwrap_or(1);
-                let y: i128 = c[3].parse().unwrap_or(2000);
-                let (d, m) = if allow_en_mdy_fallback && a <= 12 && b > 12 {
-                    (b, a)
-                } else {
-                    (a, b)
+                let Some((d, m)) = slash_day_month(&c[1], &c[2], month_first) else {
+                    return c[0].to_string();
                 };
+                let y: i128 = c[3].parse().unwrap_or(2000);
                 let start = c.get(0).unwrap().start();
                 (cfg.format_date)(d, m, Some(y), &s[..start])
             },
@@ -780,7 +789,13 @@ pub(crate) fn normalize_numeric_dates(
             &r.re_expiry_mmyy,
             &s,
             |src, start, end| {
-                !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+                // `on 08/27` is a month-first date, not an expiry
+                let is_date = month_first
+                    && slash_day_month(&src[start..start + 2], &src[end - 2..end], true)
+                        .is_some_and(|(d, _)| d <= 31)
+                    && preceded_by_any_word(&src[..start], cfg.date_preps);
+                !is_date
+                    && !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
                     && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
             },
             |c| format!("{}, {}", cfg.digit_words(&c[1]), cfg.digit_words(&c[2])),
@@ -801,17 +816,19 @@ pub(crate) fn normalize_numeric_dates(
                 let (a_s, b_s) = matched.split_once('/').unwrap();
                 let a: u32 = a_s.parse().unwrap_or(0);
                 let b: u32 = b_s.parse().unwrap_or(0);
-                if !(1..=31).contains(&a) || !(1..=12).contains(&b) {
-                    return false;
-                }
-                if a_s.starts_with('0') || b_s.starts_with('0') || a > 12 || (a >= 10 && b >= 10) {
-                    return true;
-                }
-                preceded_by_any_word(&src[..start], cfg.date_preps)
+                // `12/31` needs more evidence than `31/12`: it is often a score or fraction
+                let likely = if b > 12 {
+                    month_first && a <= 12 && a_s.starts_with('0')
+                } else {
+                    a_s.starts_with('0') || b_s.starts_with('0') || a > 12 || (a >= 10 && b >= 10)
+                };
+                let possible = b <= 12 || (month_first && a <= 12);
+                likely || (possible && preceded_by_any_word(&src[..start], cfg.date_preps))
             },
             |c| {
-                let d: u32 = c[1].parse().unwrap_or(1);
-                let m: u32 = c[2].parse().unwrap_or(1);
+                let Some((d, m)) = slash_day_month(&c[1], &c[2], month_first) else {
+                    return c[0].to_string();
+                };
                 let start = c.get(0).unwrap().start();
                 (cfg.format_date)(d, m, None, &s[..start])
             },

@@ -1,14 +1,10 @@
 //! Plain-data [`Options`] and functional TTS pipeline entrypoints ([`normalize`],
 //! [`chunk`], [`chunk_with`]).
 
-use crate::chunking::{
-    chunk_with_breaks, chunk_with_breaks_abbrevs, split_paragraphs, spoken_len, Chunk, ChunkConfig,
-};
-use crate::language::detect as detect_language;
-use crate::markup::{
-    strip_markdown, IpaFormat, Lexicon, Markdown, Stash, TagMode, TagPreset,
-};
-use crate::normalizer::{clean_text, normalize_core};
+use crate::chunking::{split, split_paragraphs, split_spoken, Chunk, ChunkConfig};
+use crate::language::{Locale, UnsupportedLanguage};
+use crate::markup::{strip_markdown, IpaFormat, Lexicon, Markdown, Stash, Tags};
+use crate::normalizer::{clean, normalize_core};
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -19,14 +15,13 @@ use std::collections::HashSet;
 /// reference (`&opts`) across utterances with zero copying.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Target ISO-639 language code (e.g. `"en"`, `"de"`, `"ja"`) or `"auto"`.
+    /// Language code or regional tag (`"de"`, `"en-GB"`), or `"auto"` to detect it. Case doesn't
+    /// matter. Plain `"en"` follows US conventions, such as month-first dates.
     pub lang: String,
-    /// Optional regional variety (e.g. `"en-US"`, `"en-GB"`, `"en-AU"`).
-    pub variety: Option<String>,
     /// Whether to strip Markdown syntax before normalization ([`Markdown::Strip`] for LLM output).
     pub markdown: Markdown,
-    /// Built-in tag preset rules (`Ssml`, `Bracketed`, `AngleTags`, `Parenthesized`) in `Preserve` or `Strip` mode.
-    pub tags: Vec<(TagPreset, TagMode)>,
+    /// What to do with SSML, `[laughs]`, `<sigh>`, and `(sighs)` style tags.
+    pub tags: Tags,
     /// Additional custom regexes preserved verbatim across normalization.
     pub preserve_patterns: Vec<Regex>,
     /// Custom spoken respellings and IPA pronunciation overrides.
@@ -41,9 +36,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             lang: "en".to_string(),
-            variety: None,
             markdown: Markdown::Keep,
-            tags: Vec::new(),
+            tags: Tags::default(),
             preserve_patterns: Vec::new(),
             lexicon: Lexicon::new(),
             ipa_format: IpaFormat::default(),
@@ -53,7 +47,7 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Create default [`Options`] targeting `lang` (ISO-639 code or `"auto"`).
+    /// Default [`Options`] for `lang`.
     pub fn new(lang: impl Into<String>) -> Self {
         Self {
             lang: lang.into(),
@@ -97,32 +91,20 @@ impl<'a> IntoOptions<'a> for &String {
     }
 }
 
-fn resolve_lang<'a>(opts: &'a Options, text: &str) -> &'a str {
-    if opts.lang.eq_ignore_ascii_case("auto") {
-        detect_language(text).unwrap_or("en")
-    } else {
-        &opts.lang
-    }
-}
-
-fn run_pipeline(text: &str, lang: &str, opts: &Options, apply_markdown: bool) -> String {
-    let pre: Cow<'_, str> = if apply_markdown && opts.markdown == Markdown::Strip {
-        Cow::Owned(strip_markdown(text))
-    } else {
-        Cow::Borrowed(text)
-    };
-    let mut s = clean_text(&pre, lang);
+/// Normalize one paragraph whose Markdown has already been handled.
+fn normalize_paragraph(text: &str, locale: Locale, opts: &Options) -> String {
+    let mut s = clean(text, locale.lang);
     if s.is_empty() {
         return s;
     }
 
     let mut stash = Stash::new();
     s = stash.stash_inline_ipa(&s);
-    for &(preset, mode) in &opts.tags {
+    for (preset, mode) in opts.tags.rules() {
         s = stash.stash_preset(&s, preset, mode);
     }
     for re in &opts.preserve_patterns {
-        s = stash.stash_regex(&s, re, TagMode::Preserve);
+        s = stash.stash_regex(&s, re);
     }
     s = stash.stash_lexicon(s, &opts.lexicon);
 
@@ -131,23 +113,29 @@ fn run_pipeline(text: &str, lang: &str, opts: &Options, apply_markdown: bool) ->
             .as_ref()
             .is_some_and(|set| set.contains(w))
     };
-    let norm = normalize_core(&s, lang, opts.variety.as_deref(), &is_known);
+    let norm = normalize_core(&s, locale, &is_known);
     if norm.is_empty() {
         return norm;
     }
     stash.restore_string(norm, &opts.ipa_format)
 }
 
-fn normalize_preserving_paragraphs(text: &str, opts: &Options) -> String {
-    let lang = resolve_lang(opts, text);
-    let pre: Cow<'_, str> = if opts.markdown == Markdown::Strip {
-        Cow::Owned(strip_markdown(text))
-    } else {
-        Cow::Borrowed(text)
-    };
-    split_paragraphs(&pre)
+fn apply_markdown<'a>(text: &'a str, opts: &Options) -> Cow<'a, str> {
+    match opts.markdown {
+        Markdown::Strip => Cow::Owned(strip_markdown(text)),
+        Markdown::Keep => Cow::Borrowed(text),
+    }
+}
+
+pub(crate) fn normalize_as(text: &str, locale: Locale, opts: &Options) -> String {
+    normalize_paragraph(&apply_markdown(text, opts), locale, opts)
+}
+
+/// Like [`normalize_as`], but keeps blank lines between paragraphs for the chunker.
+pub(crate) fn normalize_paragraphs(text: &str, locale: Locale, opts: &Options) -> String {
+    split_paragraphs(&apply_markdown(text, opts))
         .into_iter()
-        .map(|para| run_pipeline(&para, lang, opts, false))
+        .map(|para| normalize_paragraph(&para, locale, opts))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -155,52 +143,59 @@ fn normalize_preserving_paragraphs(text: &str, opts: &Options) -> String {
 
 /// Normalize `text` into clean spoken prose ready for TTS.
 ///
-/// Pass either a language code (`"en"`, `"de"`, `"auto"`, …) or reusable `&Options`.
-pub fn normalize<'a>(text: &str, options: impl IntoOptions<'a>) -> String {
+/// Pass either a language (`"en"`, `"en-GB"`, `"auto"`, …) or reusable `&Options`.
+pub fn normalize<'a>(
+    text: &str,
+    options: impl IntoOptions<'a>,
+) -> Result<String, UnsupportedLanguage> {
     let opts = options.into_options();
-    let lang = resolve_lang(&opts, text);
-    run_pipeline(text, lang, &opts, true)
+    let locale = Locale::resolve(&opts.lang, text)?;
+    Ok(normalize_as(text, locale, &opts))
 }
 
-/// Normalize `text` and split into TTS-ready [`Chunk`]s protecting abbreviations, decimals,
-/// inline IPA, audio tags, and blank-line paragraph boundaries.
+/// Normalize `text` and split it into TTS-ready [`Chunk`]s, protecting abbreviations, decimals,
+/// inline IPA, tags, and paragraph boundaries.
 ///
-/// Pass either a `usize` (`max_chars`) or a [`ChunkConfig`] (for `min_chars` / `by_sentence`).
+/// Pass either a number (`max_chars`) or a [`ChunkConfig`].
 pub fn chunk<'a>(
     text: &str,
     config: impl Into<ChunkConfig>,
     options: impl IntoOptions<'a>,
-) -> Vec<Chunk> {
-    let cfg = config.into();
-    let opts = options.into_options();
-    let normalized = normalize_preserving_paragraphs(text, &opts);
-    chunk_with_breaks_abbrevs(
-        &normalized,
+) -> Result<Vec<Chunk>, UnsupportedLanguage> {
+    let (cfg, opts) = (config.into(), options.into_options());
+    let locale = Locale::resolve(&opts.lang, text)?;
+    Ok(split_spoken(
+        &normalize_paragraphs(text, locale, &opts),
         cfg.max_chars,
-        cfg.by_sentence,
-        cfg.min_chars,
+        cfg.min_chars.as_deref().unwrap_or_default(),
         &cfg.abbreviations,
-        |s| {
-            Ok::<_, ()>(if cfg.weighted {
-                spoken_len(s)
-            } else {
-                s.chars().count()
-            })
-        },
-    )
-    .unwrap()
+    ))
 }
 
-/// Normalize `text` and split using a custom unit/token counter `count` (e.g. BPE tokenizer length).
-pub fn chunk_with<'a, E>(
+/// Like [`chunk`], but `count` measures length for the `max_chars` and `min_chars` limits, for
+/// example with a model's tokenizer.
+///
+/// ```
+/// use intone::{chunk_with, UnsupportedLanguage};
+///
+/// let words = |s: &str| Ok::<_, UnsupportedLanguage>(s.split_whitespace().count());
+/// let chunks = chunk_with("One two three. Four five six.", 4, "en", words)?;
+/// assert_eq!(chunks.len(), 2);
+/// # Ok::<_, UnsupportedLanguage>(())
+/// ```
+pub fn chunk_with<'a, E: From<UnsupportedLanguage>>(
     text: &str,
-    max_units: usize,
-    by_sentence: bool,
-    min_units: usize,
+    config: impl Into<ChunkConfig>,
     options: impl IntoOptions<'a>,
     count: impl FnMut(&str) -> Result<usize, E>,
 ) -> Result<Vec<Chunk>, E> {
-    let opts = options.into_options();
-    let normalized = normalize_preserving_paragraphs(text, &opts);
-    chunk_with_breaks(&normalized, max_units, by_sentence, min_units, count)
+    let (cfg, opts) = (config.into(), options.into_options());
+    let locale = Locale::resolve(&opts.lang, text)?;
+    split(
+        &normalize_paragraphs(text, locale, &opts),
+        cfg.max_chars,
+        cfg.min_chars.as_deref().unwrap_or_default(),
+        &cfg.abbreviations,
+        count,
+    )
 }

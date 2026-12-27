@@ -1197,22 +1197,18 @@ fn expand_en_title_abbrevs(s: &str) -> String {
     }
 }
 
-pub fn normalize_en<F>(text: &str, is_known_word: F, variety: Option<&str>) -> String
+pub fn normalize_en<F>(text: &str, is_known_word: F, american: bool) -> String
 where
     F: Fn(&str) -> bool,
 {
     let t = en_tables();
     let cfg = en_hard_cfg();
-    let neg_word = if matches!(variety, Some("en-GB") | Some("en-AU")) {
-        "minus"
-    } else {
-        "negative"
-    };
+    let neg_word = if american { "negative" } else { "minus" };
 
     // 0. Unicode minus, URLs/emails/filenames/versions, numeric dates
     let s = normalize_unicode_minus(text);
     let s = normalize_web_files_versions(&s, cfg);
-    let s = normalize_numeric_dates(&s, cfg, true);
+    let s = normalize_numeric_dates(&s, cfg, american);
 
     // 1. Phone numbers (US 3-3-4 first for exact backward compatibility, then intl/UK/EU/codes/IDs)
     let s = if has_ascii_digit(&s) || s.contains('#') {

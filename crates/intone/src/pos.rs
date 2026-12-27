@@ -1,8 +1,7 @@
-//! Pure-Rust zero-dependency Averaged Perceptron English POS tagger & Misaki heteronym resolver.
+//! Compact English part-of-speech tagger (Penn Treebank tags) and Misaki heteronym resolver.
 //!
-//! Bit-exact mirror of `intone's Python runtime` reading the same compact
-//! `PPOS` v1 binary asset (`en_pos.bin.gz`). Compiles cleanly to native CPU and
-//! `wasm32-unknown-unknown` with exact `i32` integer scoring over `i8` weights.
+//! An averaged perceptron with exact `i32` scoring over `i8` weights, loaded from a `PPOS` v1
+//! asset. The `embedded-en-pos` feature bundles the `1.22 MB` `en_pos.bin.gz` model.
 
 use flate2::read::GzDecoder;
 use std::borrow::Cow;
@@ -114,7 +113,7 @@ pub fn pos_tag(text: &str) -> Vec<(&str, &'static str)> {
 }
 
 /// Optional Misaki-dictionary heteronym resolution helpers built on top of [`EnPosTagger`].
-pub mod misaki {
+mod misaki {
     use std::collections::HashMap;
 
     const NON_POS_KEYS: &[&str] = &[

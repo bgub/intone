@@ -8,14 +8,14 @@ Built in pure Rust and published for **Rust** (`crates.io`), **Python** (`PyPI`)
 
 - **25 languages with full hard-text normalization** and zero Python/C/ML dependencies:
   - URLs, emails, filepaths, versions, IPs, ISO & numeric dates, phone numbers, tracking/model codes, currencies, percentages, units, superscripts, clock times, and numbers across all 25 languages (`en`, `fr`, `es`, `pt`, `de`, `cs`, `it`, `nl`, `sv`, `tr`, `id`, `vi`, `pl`, `ru`, `uk`, `ar`, `fa`, `ur`, `hi`, `bn`, `th`, `zh`, `yue`, `ja`, `ko`), including Slavic ordinal dates & case declension (`cs`, `ru`, `uk`, `pl`).
-  - **Automatic language detection (`"auto"`)**: zero-ML script + trigram detector.
+  - **Regional tags and detection**: any regional tag works (`"en-GB"`, `"pt-BR"`, `"zh-HK"` for Cantonese), and `"auto"` detects the language with a zero-ML script + trigram detector. English date order follows the region: `04/05/2026` is April 5 in `"en"`/`"en-US"` and 4 May in `"en-GB"`. Unsupported languages are an error.
 - **LLM-to-TTS Markdown stripping** (`Markdown::Strip` / `markdown: "strip"`): converts `[label](url)` -> `label`, `**bold**` / `*italic*` -> plain prose, strips headings/blockquotes/bullets, drops fenced code blocks, and preserves `snake_case` identifiers and inline `[word](/ipa/)` phoneme spans.
-- **Audio, emotion & SSML tag handling**: built-in presets for `ssml` (`<break time="500ms"/>`, `<prosody>`), `bracketed` (`[laughs]`, `[pause=400ms]`), `angle_tags` (`<laugh>`, `<sigh>`), and `parenthesized` (`(sighs)`), plus custom regex preservation. Choose `preserve` (protect numbers/units inside tags) or `strip` (remove cleanly without awkward punctuation spacing).
-- **Custom pronunciation lexicons**: spoken respellings (`kubectl` -> `kube control`, `API` -> `A P I`) and **IPA overrides** (`Pokka` -> `pˈoʊkə`) rendered as Markdown `[word](/ipa/)`, SSML `<phoneme>`, `/ipa/`, raw IPA, or custom templates (`<en:{ipa}>`).
-- **Prosody-aware batch & streaming chunking (`chunk`, `StreamChunker` / `createStream`)**:
+- **Audio, emotion & SSML tag handling**: `ssml` (`<break time="500ms"/>`, `<prosody>`) and `bracketed` (`[laughs]`, `[pause=400ms]`) tags are preserved by default; `angle_tags` (`<laugh>`, `<sigh>`) and `parenthesized` (`(sighs)`) are opt-in. Set each kind to `preserve` (numbers and units inside stay untouched), `strip` (removed without awkward spacing), or `text` (normalized like prose). Custom regexes can be preserved too.
+- **Custom pronunciation lexicons**: spoken respellings (`kubectl` -> `kube control`, `API` -> `A P I`) and **IPA overrides** (`Pokka` -> `pˈoʊkə`) rendered as Markdown `[word](/ipa/)`, SSML `<phoneme>`, `/ipa/`, raw IPA, or custom templates (`<en:{ipa}>`). Terms match case-insensitively unless marked case-sensitive.
+- **Prosody-aware batch & streaming chunking (`chunk`, `StreamChunker`)**:
   - Protects abbreviations across 12 languages (`Dr.`, `z.B.`, `M.`, `Sr.`, `г.`, …) plus custom domain `abbreviations` (`["Art.", "q.d."]`), dialogue quote attributions (`"Wait!" she shouted.`), CJK quote continuations (`「こんにちは。」と言った。`), inline IPA, and audio tags.
-  - Balanced oversized splits preferring clauses → coordinating conjunctions (`and`, `but`, `because`, …) → words, plus `min_chars` fragment merging and optional `weighted` duration counting (`spoken_len`, weighting CJK syllables at 2.5× Latin chars).
-  - Incremental `StreamChunker` / `createStream` for streaming LLM deltas with multi-step ramping (`schedule: [20, 60, 120]` by default) for fast TTFA on chunk 1 and larger natural chunks once audio playback is underway, plus open code-fence / tag / abbreviation lookahead.
+  - Balanced oversized splits preferring clauses → coordinating conjunctions (`and`, `but`, `because`, …) → words, plus `min_chars` to merge short sentences. CJK syllables count as 2.5 characters, so one limit gives similar spoken durations across scripts.
+  - Incremental `StreamChunker` for streaming LLM deltas. `min_chars` can be a ramp (`[20, 60, 120]` by default when streaming) for fast TTFA on chunk 1 and larger natural chunks once audio playback is underway, plus open code-fence / tag / abbreviation lookahead.
 - **Compact English POS tagger (`pos_tag`, `EnPosTagger`)**: `1.22 MB` int8 Averaged Perceptron (`en_pos.bin.gz`, Penn Treebank tags) with Misaki heteronym resolution helpers (`read`, `lead`, `live`, `wind`, `Polish`/`polish`, `used to`, etc.). Works natively and in WebAssembly.
 
 ---
@@ -29,50 +29,44 @@ intone = { version = "0.1", features = ["embedded-en-pos"] }
 
 ```rust
 use intone::{
-    chunk, normalize, pos_tag, ChunkConfig, Entry, IpaFormat, Lexicon, Markdown, Options,
-    StreamChunker, StreamConfig, TagMode, TagPreset,
+    chunk, normalize, pos::pos_tag, ChunkConfig, Entry, Lexicon, Markdown, Options, StreamChunker,
+    TagMode, Tags,
 };
 
-// One-liners accept a language code ("en", "de", ..., or "auto") directly
-let s = normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en");
+// Pass a language ("en", "en-GB", "auto", ...) directly
+let s = normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en")?;
 
-// Reusable plain `Options` struct
+// Or reusable options
 let opts = Options {
-    lang: "en".into(),
     markdown: Markdown::Strip,
-    tags: vec![
-        (TagPreset::Bracketed, TagMode::Preserve),
-        (TagPreset::Ssml, TagMode::Preserve),
-        (TagPreset::Parenthesized, TagMode::Strip),
-    ],
+    tags: Tags {
+        parenthesized: TagMode::Strip,
+        ..Default::default() // keeps SSML and [bracketed] tags
+    },
     lexicon: Lexicon::from([
-        ("kubectl", Entry::respell_ci("kube control")),
+        ("kubectl", Entry::respell("kube control")),
+        ("API", Entry::respell("A P I").case_sensitive()),
         ("Pokka", Entry::ipa("pˈoʊkə")),
     ]),
-    ipa_format: IpaFormat::Markdown,
-    ..Default::default()
+    ..Options::new("en")
 };
-
 assert_eq!(
-    normalize("Run **kubectl** with Pokka [laughs] for $12.50 (sighs)!", &opts),
+    normalize("Run **kubectl** with Pokka [laughs] for $12.50 (sighs)!", &opts)?,
     "Run kube control with [Pokka](/pˈoʊkə/) [laughs] for twelve dollars and fifty cents!"
 );
 
-// Batch chunking
-let chunks = chunk(
-    "Hi. Dr. Chen arrived.\n\nNext paragraph.",
-    ChunkConfig {
-        max_chars: 280,
-        min_chars: 25,
-        weighted: true,
-        abbreviations: vec!["Art.".into(), "q.d.".into()],
-        ..Default::default()
-    },
-    &opts,
-);
+// Batch chunking: a plain number sets max_chars
+let chunks = chunk("Hi. Dr. Chen arrived.\n\nNext paragraph.", 280, &opts)?;
+
+let config = ChunkConfig {
+    min_chars: Some(vec![25]),
+    abbreviations: vec!["Art.".into(), "q.d.".into()],
+    ..Default::default()
+};
+let chunks = chunk("Hi. See Art. 5 for details.", config, &opts)?;
 
 // Streaming LLM -> TTS chunking
-let mut stream = StreamChunker::with_config(StreamConfig::default(), &opts);
+let mut stream = StreamChunker::new(280, &opts)?;
 for delta in ["Hello **Dr.", " Chen**, ", "your order is $12.50."] {
     for ch in stream.push(delta) {
         println!("[{:?}] {}", ch.break_after, ch.text);
@@ -82,10 +76,11 @@ for ch in stream.flush() {
     println!("[{:?}] {}", ch.break_after, ch.text);
 }
 
-// Built-in English POS tagger
-let tagged = pos_tag("She read the book yesterday.");
-assert_eq!(tagged[1], ("read", "VBD"));
+// English POS tagger (`embedded-en-pos` feature)
+assert_eq!(pos_tag("She read the book yesterday.")[1], ("read", "VBD"));
 ```
+
+To measure chunks with your model's tokenizer instead of characters, use `chunk_with(text, config, &opts, count_tokens)`.
 
 ## Python
 
@@ -104,20 +99,20 @@ intone.normalize("Guten Morgen, es kostet 12,50 €.", "auto")
 opts = dict(
     lang="en",
     markdown="strip",
-    tags={"bracketed": "preserve", "ssml": "preserve", "parenthesized": "strip"},
+    tags={"parenthesized": "strip"},  # SSML and [bracketed] tags are kept by default
     lexicon={
         "kubectl": "kube control",
         "API": {"spoken": "A P I", "case_sensitive": True},
-        "Pokka": {"ipa": "pˈoʊkə", "case_sensitive": True},
+        "Pokka": {"ipa": "pˈoʊkə"},
     },
     ipa_format="markdown",
 )
 
 intone.normalize("Run **kubectl** with Pokka [laughs] for $5 (sighs)!", **opts)
-intone.chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", max_chars=40, min_chars=15, weighted=True, lang="en")
+intone.chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", max_chars=40, min_chars=15, lang="en")
 
-# Incremental LLM -> TTS stream (multi-step schedule: fast chunk 1, bigger chunks 2+)
-stream = intone.StreamChunker(schedule=[20, 60, 120], **opts)
+# Incremental LLM -> TTS stream (ramp: fast chunk 1, bigger chunks 2+)
+stream = intone.StreamChunker(min_chars=[20, 60, 120], **opts)
 for delta in ["Hello **Dr.", " Chen**, ", "your order is $12.50."]:
     for ch in stream.push(delta):
         print(ch["text"], ch["break_after"])
@@ -136,7 +131,7 @@ npm install intone
 
 ```ts
 // In Node.js (auto-initialized synchronously on import)
-import { chunk, createStream, normalize, posTag } from "intone";
+import { chunk, normalize, posTag, StreamChunker } from "intone";
 
 normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en");
 normalize("Guten Morgen, es kostet 12,50 €.", "auto");
@@ -144,20 +139,20 @@ normalize("Guten Morgen, es kostet 12,50 €.", "auto");
 const opts = {
   lang: "en",
   markdown: "strip",
-  tags: { bracketed: "preserve", ssml: "preserve", parenthesized: "strip" },
+  tags: { parenthesized: "strip" }, // SSML and [bracketed] tags are kept by default
   lexicon: {
     kubectl: "kube control",
     API: { spoken: "A P I", caseSensitive: true },
-    Pokka: { ipa: "pˈoʊkə", caseSensitive: true },
+    Pokka: { ipa: "pˈoʊkə" },
   },
   ipaFormat: "markdown",
 } as const;
 
 normalize("Run **kubectl** with Pokka [laughs] for $5 (sighs)!", opts);
-chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", { ...opts, maxChars: 40, minChars: 15, weighted: true });
+chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", { ...opts, maxChars: 40, minChars: 15 });
 
-// Incremental LLM -> TTS stream (multi-step schedule: fast chunk 1, bigger chunks 2+)
-const stream = createStream({ ...opts, schedule: [20, 60, 120] });
+// Incremental LLM -> TTS stream (ramp: fast chunk 1, bigger chunks 2+)
+const stream = new StreamChunker({ ...opts, minChars: [20, 60, 120] });
 for (const delta of ["Hello **Dr.", " Chen**, ", "your order is $12.50."]) {
   for (const ch of stream.push(delta)) {
     console.log(ch.text, ch.breakAfter);
@@ -170,7 +165,7 @@ for (const ch of stream.flush()) {
 posTag("She read the book yesterday.");
 ```
 
-In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, createStream, posTag } from "intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~595 KiB gzipped (`1.6 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
+In browsers, call `await init()` once before calling sync functions (`import init, { normalize, chunk, StreamChunker, posTag } from "intone/web"`, where `posTag` is `async` and fetches the optional `en_pos.bin.gz` on first use). The core WASM binary is ~617 KiB gzipped (`1.6 MiB` raw), with the optional `en_pos.bin.gz` POS tagger asset (`1.19 MiB`) loaded only when requested.
 
 ## CLI
 
@@ -178,11 +173,11 @@ Both the Rust binary (`cargo install intone-cli`) and the Python package (`pip i
 
 ```bash
 echo "Dr. Chen paid $12.50 at 3:45 PM." | intone -l en
-intone -m -t bracketed:preserve --ipa Pokka=pˈoʊkə "Run **Pokka** [laughs] for $5."
+intone -m --ipa Pokka=pˈoʊkə "Run **Pokka** [laughs] for $5."
 echo "See Art. 5. Next sentence." | intone --chunk --abbrev Art. --json
 intone --pos "She read the book yesterday."
 intone --detect "Guten Morgen, wie geht es dir?"
-cat stream.txt | intone -m --stream --schedule 20,60,120 --json
+cat stream.txt | intone -m --stream --min-chars 20,60,120 --json
 ```
 
 ---

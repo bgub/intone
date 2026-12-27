@@ -1,15 +1,11 @@
-use intone::{is_supported_language, normalize, normalize_with, NormalizeOptions};
-use regex::Regex;
+use intone::is_supported_language;
+
+fn normalize(text: &str, lang: &str) -> String {
+    intone::normalize(text, lang).unwrap()
+}
 
 fn norm_en(s: &str) -> String {
-    normalize_with(
-        s,
-        "en",
-        &NormalizeOptions {
-            variety: Some("en-US"),
-            ..Default::default()
-        },
-    )
+    normalize(s, "en-US")
 }
 
 #[test]
@@ -136,7 +132,7 @@ fn hard_text_en_fr_es_pt_de() {
     );
     assert_eq!(
         norm_en("Refund of €42 for order #773102 was issued on 09/10."),
-        "Refund of forty-two euros for order number seven seven three one zero two was issued on October ninth."
+        "Refund of forty-two euros for order number seven seven three one zero two was issued on September tenth."
     );
     assert_eq!(
         norm_en("Your flight BA-2490 departs at 07:05 from gate B12."),
@@ -412,14 +408,7 @@ fn superscript_powers_across_languages() {
         "ten to the negative twelve and ten to the power of six and two cubed"
     );
     assert_eq!(
-        normalize_with(
-            "10⁻¹²",
-            "en",
-            &NormalizeOptions {
-                variety: Some("en-GB"),
-                ..Default::default()
-            }
-        ),
+        normalize("10⁻¹²", "en-GB"),
         "ten to the minus twelve"
     );
     assert_eq!(
@@ -633,18 +622,59 @@ fn standalone_options_and_supported_languages() {
     assert!(is_supported_language("hi"));
     assert!(is_supported_language("ja"));
     assert!(!is_supported_language("el"));
-    assert_eq!(normalize("٣٠%", "el"), "٣٠%");
+    assert!(is_supported_language("pt-BR"));
+    assert!(!is_supported_language("auto"));
+}
 
-    let ssml = Regex::new(r"<[^>]+>").unwrap();
-    let opts = NormalizeOptions {
-        variety: Some("en-US"),
-        preserve_patterns: &[&ssml],
-        ..Default::default()
-    };
-    assert_eq!(
-        normalize_with(r#"Wait <break time="500ms"/> for $2.50."#, "en", &opts),
-        r#"Wait <break time="500ms"/> for two dollars and fifty cents."#
-    );
+#[test]
+fn regional_tags_normalize_and_unknown_languages_fail() {
+    assert_eq!(normalize("It costs $5", "EN"), "It costs five dollars");
+    assert_eq!(normalize("It costs $5", "en-GB"), "It costs five dollars");
+    assert_eq!(normalize("Custa R$ 5", "pt-BR"), normalize("Custa R$ 5", "pt"));
+    assert_eq!(normalize("价格5元", "zh_CN"), normalize("价格5元", "zh"));
+    assert_eq!(normalize("價錢5蚊", "zh-HK"), normalize("價錢5蚊", "yue"));
+
+    for lang in ["fi", "english", ""] {
+        let err = intone::normalize("It costs $5", lang).unwrap_err();
+        assert!(err.to_string().contains("'auto'"), "{err}");
+        assert!(intone::clean_text("x", lang).is_err());
+    }
+}
+
+#[test]
+fn english_date_order_follows_region() {
+    for us in ["en", "en-US"] {
+        assert_eq!(normalize("04/05/2026", us), "April fifth, twenty twenty-six");
+        assert_eq!(normalize("on 3/14", us), "on March fourteenth");
+        assert_eq!(normalize("on 08/27", us), "on August twenty-seventh");
+    }
+    assert_eq!(normalize("04/05/2026", "en-GB"), "May fourth, twenty twenty-six");
+    assert_eq!(normalize("on 3/4", "en-GB"), "on April third");
+    assert_eq!(normalize("on 09/10", "en-GB"), "on October ninth");
+
+    // A field over 12 must be the day, whatever the region
+    for lang in ["en-US", "en-GB"] {
+        for date in ["12/31/1999", "31/12/1999"] {
+            assert_eq!(
+                normalize(date, lang),
+                "December thirty-first, nineteen ninety-nine"
+            );
+        }
+    }
+    assert_eq!(normalize("12/31/1999", "fr"), normalize("31/12/1999", "fr"));
+
+    // Not dates
+    assert_eq!(normalize("99/99/1999", "en"), "99/99/1999");
+    assert!(!normalize("scored 12/20", "en").contains("December"));
+    assert!(!normalize("card 08/27", "en").contains("August"));
+    assert!(!normalize("open 24/7", "en").contains("July"));
+}
+
+#[test]
+fn czech_zero_in_oblique_cases_does_not_overflow() {
+    assert_eq!(normalize("x = 0", "cs"), "x se rovná nule");
+    assert_eq!(normalize("bez 0", "cs"), "bez nuly");
+    assert_eq!(normalize("před 0", "cs"), "před nulou");
 }
 
 #[test]

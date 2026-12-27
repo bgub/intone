@@ -55,12 +55,11 @@ def test_functional_pipeline_tags_and_lexicon():
         == 'Run kube control A P I with [Pokka](/pˈoʊkə/) [laughs] <break time="500ms"/> for five dollars!'
     )
 
-    # variety, preserve_patterns, known_en_words
+    # regional tag, preserve_patterns, known_en_words
     assert (
         intone.normalize(
             "HELLO {{USER_42}}, temperature is 10⁻¹².",
-            "en",
-            variety="en-GB",
+            "en-GB",
             preserve_patterns=[r"\{\{[^}]+\}\}"],
             known_en_words=["hello"],
         )
@@ -68,7 +67,7 @@ def test_functional_pipeline_tags_and_lexicon():
     )
 
 
-def test_chunking_with_break_hints_quotes_conjunctions_and_weighting():
+def test_chunking_with_break_hints_quotes_conjunctions_and_cjk():
     chunks = intone.chunk("Dr. Chen arrived at $5.\n\nNext paragraph.", max_chars=40, lang="en")
     assert len(chunks) == 2
     assert chunks[0] == {"text": "Doctor Chen arrived at five dollars.", "break_after": "paragraph"}
@@ -94,8 +93,8 @@ def test_chunking_with_break_hints_quotes_conjunctions_and_weighting():
     assert len(merged) == 1
     assert merged[0]["text"] == "Hi. How are you doing today?"
 
-    # weighted=True scales CJK syllables at 2.5x
-    zh_chunks = intone.chunk("今天天气真好，我们去公园散步吧。明天也要早起去工作。", max_chars=45, weighted=True, lang="zh")
+    # CJK syllables count as 2.5 characters
+    zh_chunks = intone.chunk("今天天气真好，我们去公园散步吧。明天也要早起去工作。", max_chars=45, lang="zh")
     assert len(zh_chunks) == 2
 
     # Custom domain abbreviations prevent unwanted splits
@@ -109,7 +108,7 @@ def test_chunking_with_break_hints_quotes_conjunctions_and_weighting():
 
 
 def test_stream_chunker():
-    stream = intone.StreamChunker("en", markdown="strip", schedule=[15, 45, 90], max_chars=180)
+    stream = intone.StreamChunker("en", markdown="strip", min_chars=[15, 45, 90], max_chars=180)
     emitted = []
     for delta in [
         "Hello **Dr.",
@@ -130,7 +129,7 @@ def test_stream_chunker():
     assert '"Wait!" she said.' in joined
 
     # reset() clears state and custom abbreviations carry through streaming
-    stream = intone.StreamChunker("auto", schedule=[5, 60], abbreviations=["Art."])
+    stream = intone.StreamChunker("auto", min_chars=[5, 60], abbreviations=["Art."])
     de = stream.push("Guten Morgen, es kostet 12,50 €. ") + stream.flush()
     assert "zwölf Euro fünfzig" in " ".join(c["text"] for c in de)
 
@@ -164,9 +163,41 @@ def test_invalid_options_raise_value_error():
     with pytest.raises(ValueError):
         intone.normalize("hi", lexicon={"foo": {"bad": "key"}})
     with pytest.raises(ValueError):
+        intone.normalize("hi", lexicon={"foo": {"spoken": "a", "ipa": "b"}})
+    with pytest.raises(ValueError):
         intone.normalize("hi", preserve_patterns=["[unclosed"])
     with pytest.raises(ValueError):
         intone.EnPosTagger.from_bytes(b"not-a-valid-ppos")
+
+
+def test_languages_tags_and_dates():
+    assert intone.normalize("Custa R$ 5", "pt-BR") == intone.normalize("Custa R$ 5", "pt")
+    assert intone.normalize("04/05/2026", "en-US") == "April fifth, twenty twenty-six"
+    assert intone.normalize("04/05/2026", "en-GB") == "May fourth, twenty twenty-six"
+    for call in (
+        lambda: intone.normalize("$5", "english"),
+        lambda: intone.chunk("$5", lang="fi"),
+        lambda: intone.clean_text("$5", "fi"),
+        lambda: intone.StreamChunker("fi"),
+    ):
+        with pytest.raises(ValueError, match="Unsupported language"):
+            call()
+
+    # SSML and bracketed tags survive by default; setting one kind keeps the other defaults
+    text = '<break time="500ms"/> [pause=400ms] $5 (sighs)'
+    assert intone.normalize(text) == '<break time="500ms"/> [pause=400ms] five dollars (sighs)'
+    assert (
+        intone.normalize(text, tags={"parenthesized": "strip", "bracketed": "text"})
+        == '<break time="500ms"/> [pause=four hundred milliseconds] five dollars'
+    )
+
+
+def test_min_chars_accepts_number_or_ramp():
+    text = "One. Two. Three. Four. Five. Six."
+    texts = lambda n: [c["text"] for c in intone.chunk(text, 18, min_chars=n)]
+    assert len(texts(None)) == 6
+    assert texts(18) == ["One. Two. Three.", "Four. Five. Six."]
+    assert texts([1, 10]) == ["One.", "Two. Three.", "Four. Five.", "Six."]
 
 
 def test_python_cli_modes_and_errors(capsys, monkeypatch):
@@ -196,7 +227,7 @@ def test_python_cli_modes_and_errors(capsys, monkeypatch):
         "stdin",
         io.StringIO("Hello **Dr. Chen**, your order is $12.50.\nNext line here!\n"),
     )
-    rc = intone_cli.main(["-m", "--stream", "--schedule", "15,60", "--json"])
+    rc = intone_cli.main(["-m", "--stream", "--min-chars", "15,60", "--json"])
     assert rc == 0
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert lines[0] == {"text": "Hello Doctor Chen,", "break_after": "clause"}
@@ -214,10 +245,12 @@ def test_python_cli_modes_and_errors(capsys, monkeypatch):
     # Invalid argument values return exit code 2
     assert intone_cli.main(["--tags", "missing-colon", "hi"]) == 2
     assert intone_cli.main(["--ipa-format", "bogus", "hi"]) == 2
+    assert intone_cli.main(["--lang", "english", "hi"]) == 2
+    assert intone_cli.main(["--chunk", "--min-chars", "1,x", "hi"]) == 2
 
     # Subprocess smoke via `python -m intone.cli`
     proc = subprocess.run(
-        [sys.executable, "-m", "intone.cli", "-l", "en", "--variety", "en-GB", "10⁻¹²"],
+        [sys.executable, "-m", "intone.cli", "-l", "en-GB", "10⁻¹²"],
         capture_output=True,
         text=True,
         check=True,

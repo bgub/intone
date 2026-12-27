@@ -236,6 +236,9 @@ fn cs_int_case(n: i128, case: CsCase) -> String {
         return cs_int_to_words(n);
     }
     match (n, case) {
+        (0, CsCase::GenLoc) => "nuly".to_string(),
+        (0, CsCase::Dat) => "nule".to_string(),
+        (0, CsCase::Ins) => "nulou".to_string(),
         (1, CsCase::GenLoc) => "jednoho".to_string(),
         (1, CsCase::Dat) => "jednomu".to_string(),
         (1, CsCase::Ins) => "jedním".to_string(),

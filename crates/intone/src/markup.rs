@@ -31,42 +31,24 @@ impl FromStr for Markdown {
     }
 }
 
-/// Built-in markup / audio-tag dialects used across TTS engines and SSML.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TagPreset {
-    /// SSML / XML tags (`<break time="500ms"/>`, `<prosody rate="slow">`, `</prosody>`).
+/// Tag dialects recognized in input text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TagPreset {
     Ssml,
-    /// Square-bracket audio/emotion tags (`[laughs]`, `[whispers]`, `[pause=500ms]`).
     Bracketed,
-    /// Angle-bracket audio tags (`<laugh>`, `<sigh>`, `<chuckle>`, `<gasp>`).
     AngleTags,
-    /// Short parenthesized stage directions (`(laughing)`, `(sighs)`, `(pause 500ms)`).
     Parenthesized,
 }
 
-impl FromStr for TagPreset {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "ssml" => Ok(Self::Ssml),
-            "bracketed" => Ok(Self::Bracketed),
-            "angle" | "angle_tags" | "angletags" => Ok(Self::AngleTags),
-            "parenthesized" | "parens" => Ok(Self::Parenthesized),
-            other => Err(format!(
-                "Unknown tag preset {other:?}; expected 'ssml', 'bracketed', 'angle_tags', or 'parenthesized'"
-            )),
-        }
-    }
-}
-
-/// Action taken when a configured tag rule matches.
+/// What to do with a kind of tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagMode {
-    /// Keep the tag verbatim across normalization passes (numbers/units inside tags are untouched).
+    /// Keep the tag verbatim (numbers and units inside it are untouched).
     Preserve,
-    /// Remove the tag cleanly from the output without leaving stray whitespace before punctuation.
+    /// Remove the tag without leaving stray whitespace before punctuation.
     Strip,
+    /// Don't treat it as a tag: normalize it like any other text.
+    Text,
 }
 
 impl FromStr for TagMode {
@@ -76,81 +58,106 @@ impl FromStr for TagMode {
         match s.to_ascii_lowercase().as_str() {
             "preserve" => Ok(Self::Preserve),
             "strip" => Ok(Self::Strip),
+            "text" => Ok(Self::Text),
             other => Err(format!(
-                "Unknown tag mode {other:?}; expected 'preserve' or 'strip'"
+                "Unknown tag mode {other:?}; expected 'preserve', 'strip', or 'text'"
             )),
         }
     }
 }
 
-/// A pronunciation override entry in a [`Lexicon`].
+/// How each kind of tag is handled. SSML and bracketed tags are preserved by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tags {
+    /// SSML tags (`<break time="500ms"/>`, `<prosody rate="slow">`). Default: `Preserve`.
+    pub ssml: TagMode,
+    /// Square-bracket audio tags (`[laughs]`, `[pause=500ms]`). Default: `Preserve`.
+    pub bracketed: TagMode,
+    /// Other angle-bracket tags (`<laugh>`, `<sigh>`). Default: `Text`.
+    pub angle_tags: TagMode,
+    /// Short stage directions (`(sighs)`, `(pause 500ms)`). Default: `Text`.
+    pub parenthesized: TagMode,
+}
+
+impl Default for Tags {
+    fn default() -> Self {
+        Self {
+            ssml: TagMode::Preserve,
+            bracketed: TagMode::Preserve,
+            angle_tags: TagMode::Text,
+            parenthesized: TagMode::Text,
+        }
+    }
+}
+
+impl Tags {
+    /// SSML runs before `angle_tags`, whose pattern also matches SSML.
+    pub(crate) fn rules(&self) -> [(TagPreset, TagMode); 4] {
+        [
+            (TagPreset::Ssml, self.ssml),
+            (TagPreset::Bracketed, self.bracketed),
+            (TagPreset::AngleTags, self.angle_tags),
+            (TagPreset::Parenthesized, self.parenthesized),
+        ]
+    }
+
+    /// Set a mode by field name, for the language bindings.
+    #[doc(hidden)]
+    pub fn set(&mut self, name: &str, mode: TagMode) -> Result<(), String> {
+        let slot = match name {
+            "ssml" => &mut self.ssml,
+            "bracketed" => &mut self.bracketed,
+            "angle_tags" => &mut self.angle_tags,
+            "parenthesized" => &mut self.parenthesized,
+            other => {
+                return Err(format!(
+                    "Unknown tag kind {other:?}; expected 'ssml', 'bracketed', 'angle_tags', or 'parenthesized'"
+                ))
+            }
+        };
+        *slot = mode;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pronunciation {
-    /// Plain-text spoken respelling (e.g. `"kubectl"` -> `"kube control"`).
+enum Pronunciation {
     Respell(String),
-    /// IPA pronunciation string (e.g. `"Pokka"` -> `"pˈoʊkə"`).
     Ipa(String),
 }
 
-/// A lexicon value pairing a [`Pronunciation`] with case-sensitivity, used with [`Lexicon::from`].
+/// How to say a [`Lexicon`] term. Matching ignores case unless [`Entry::case_sensitive`] is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    pub pronunciation: Pronunciation,
-    pub case_sensitive: bool,
+    pronunciation: Pronunciation,
+    case_sensitive: bool,
 }
 
 impl Entry {
-    /// Case-sensitive spoken respelling (`"API"` -> `"A P I"`).
+    /// Replace the term with a spoken respelling (`"kubectl"` -> `"kube control"`).
     pub fn respell(spoken: impl Into<String>) -> Self {
         Self {
             pronunciation: Pronunciation::Respell(spoken.into()),
-            case_sensitive: true,
-        }
-    }
-
-    /// Case-insensitive spoken respelling (`"kubectl"` -> `"kube control"`).
-    pub fn respell_ci(spoken: impl Into<String>) -> Self {
-        Self {
-            pronunciation: Pronunciation::Respell(spoken.into()),
             case_sensitive: false,
         }
     }
 
-    /// Case-sensitive IPA pronunciation override (`"Pokka"` -> `"pˈoʊkə"`).
+    /// Give the term an IPA pronunciation (`"Pokka"` -> `"pˈoʊkə"`), rendered per [`IpaFormat`].
     pub fn ipa(ipa: impl Into<String>) -> Self {
         Self {
             pronunciation: Pronunciation::Ipa(ipa.into()),
-            case_sensitive: true,
-        }
-    }
-
-    /// Case-insensitive IPA pronunciation override.
-    pub fn ipa_ci(ipa: impl Into<String>) -> Self {
-        Self {
-            pronunciation: Pronunciation::Ipa(ipa.into()),
             case_sensitive: false,
         }
     }
 
-    /// Construct an [`Entry`] from optional `spoken` / `ipa` strings and `case_sensitive`.
-    pub fn from_parts(
-        spoken: Option<String>,
-        ipa: Option<String>,
-        case_sensitive: bool,
-    ) -> Result<Self, &'static str> {
-        let pronunciation = match (ipa, spoken) {
-            (Some(i), _) => Pronunciation::Ipa(i),
-            (None, Some(s)) => Pronunciation::Respell(s),
-            (None, None) => return Err("Lexicon entry must specify 'spoken' or 'ipa'"),
-        };
-        Ok(Self {
-            pronunciation,
-            case_sensitive,
-        })
+    /// Only match the term's exact case, so `"US"` leaves `"us"` alone.
+    pub fn case_sensitive(mut self) -> Self {
+        self.case_sensitive = true;
+        self
     }
 }
 
-/// How [`Pronunciation::Ipa`] entries are rendered in normalized output.
+/// How [`Entry::ipa`] pronunciations are rendered in normalized output.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum IpaFormat {
     /// Inline markdown phoneme syntax (Kokoro / Misaki / Pokka): `[word](/ipa/)`.
@@ -184,8 +191,7 @@ impl FromStr for IpaFormat {
 }
 
 impl IpaFormat {
-    /// Render `word` + `ipa` according to this format.
-    pub fn format(&self, word: &str, ipa: &str) -> String {
+    pub(crate) fn format(&self, word: &str, ipa: &str) -> String {
         match self {
             IpaFormat::Markdown => format!("[{word}](/{ipa}/)"),
             IpaFormat::Ssml => format!(r#"<phoneme alphabet="ipa" ph="{ipa}">{word}</phoneme>"#),
@@ -196,7 +202,7 @@ impl IpaFormat {
     }
 }
 
-/// Custom word/phrase pronunciation lexicon supporting spoken respellings and IPA overrides.
+/// Custom pronunciations for words and phrases. Longer terms win.
 #[derive(Debug, Clone, Default)]
 pub struct Lexicon {
     entries: Vec<LexiconEntry>,
@@ -215,37 +221,11 @@ impl Lexicon {
         Self::default()
     }
 
-    /// Add a case-sensitive spoken respelling (`"API"` -> `"A P I"`).
-    pub fn replace(&mut self, term: impl Into<String>, spoken: impl Into<String>) -> &mut Self {
-        self.insert(term.into(), true, Pronunciation::Respell(spoken.into()))
-    }
-
-    /// Add a case-insensitive spoken respelling (`"kubectl"` -> `"kube control"`).
-    pub fn replace_ci(&mut self, term: impl Into<String>, spoken: impl Into<String>) -> &mut Self {
-        self.insert(term.into(), false, Pronunciation::Respell(spoken.into()))
-    }
-
-    /// Add a case-sensitive IPA pronunciation override (`"Pokka"` -> `"pˈoʊkə"`).
-    pub fn ipa(&mut self, term: impl Into<String>, ipa: impl Into<String>) -> &mut Self {
-        self.insert(term.into(), true, Pronunciation::Ipa(ipa.into()))
-    }
-
-    /// Add a case-insensitive IPA pronunciation override.
-    pub fn ipa_ci(&mut self, term: impl Into<String>, ipa: impl Into<String>) -> &mut Self {
-        self.insert(term.into(), false, Pronunciation::Ipa(ipa.into()))
-    }
-
-    /// Insert a pre-built [`Entry`] for `term`.
-    pub fn add_entry(&mut self, term: impl Into<String>, entry: Entry) -> &mut Self {
-        self.insert(term.into(), entry.case_sensitive, entry.pronunciation)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    /// Add or replace the entry for `term`.
+    pub fn insert(&mut self, term: impl Into<String>, entry: Entry) -> &mut Self {
+        self.push_unsorted(term.into(), entry.case_sensitive, entry.pronunciation);
+        self.sort_entries();
+        self
     }
 
     fn push_unsorted(&mut self, term: String, case_sensitive: bool, pronunciation: Pronunciation) {
@@ -278,17 +258,6 @@ impl Lexicon {
                 .cmp(&a.term.len())
                 .then(b.case_sensitive.cmp(&a.case_sensitive))
         });
-    }
-
-    fn insert(
-        &mut self,
-        term: String,
-        case_sensitive: bool,
-        pronunciation: Pronunciation,
-    ) -> &mut Self {
-        self.push_unsorted(term, case_sensitive, pronunciation);
-        self.sort_entries();
-        self
     }
 }
 
@@ -734,7 +703,7 @@ impl Stash {
             TagPreset::Bracketed => b'[',
             TagPreset::Parenthesized => b'(',
         };
-        if !text.as_bytes().contains(&trigger) {
+        if mode == TagMode::Text || !text.as_bytes().contains(&trigger) {
             return text.to_string();
         }
         let bytes = text.as_bytes();
@@ -750,6 +719,7 @@ impl Stash {
                                 self.push(StashedItem::Literal(text[i..end].to_string()));
                             out.push_str(&sentinel);
                         }
+                        TagMode::Text => unreachable!("handled above"),
                         TagMode::Strip => {
                             let after_ch = text[end..].chars().next();
                             let prev_ch = out.chars().next_back();
@@ -777,38 +747,11 @@ impl Stash {
         out
     }
 
-    pub(crate) fn stash_regex(&mut self, text: &str, re: &Regex, mode: TagMode) -> String {
-        match mode {
-            TagMode::Strip => {
-                let mut out = String::with_capacity(text.len());
-                let mut last = 0usize;
-                for m in re.find_iter(text) {
-                    let before = &text[last..m.start()];
-                    let after_ch = text[m.end()..].chars().next();
-                    let prev_ch = before.chars().next_back().or_else(|| out.chars().next_back());
-                    let is_closing_punct = after_ch
-                        .is_some_and(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']' | '}'));
-                    if is_closing_punct {
-                        out.push_str(before.trim_end_matches([' ', '\t']));
-                    } else {
-                        out.push_str(before);
-                        if prev_ch.is_some_and(|c| !c.is_whitespace())
-                            && after_ch.is_some_and(|c| !c.is_whitespace())
-                        {
-                            out.push(' ');
-                        }
-                    }
-                    last = m.end();
-                }
-                out.push_str(&text[last..]);
-                out
-            }
-            TagMode::Preserve => re
-                .replace_all(text, |c: &Captures| {
-                    self.push(StashedItem::Literal(c[0].to_string()))
-                })
-                .into_owned(),
-        }
+    pub(crate) fn stash_regex(&mut self, text: &str, re: &Regex) -> String {
+        re.replace_all(text, |c: &Captures| {
+            self.push(StashedItem::Literal(c[0].to_string()))
+        })
+        .into_owned()
     }
 
     /// Stash all lexicon overrides (longest-first, word-boundary-safe, never touching existing sentinels).

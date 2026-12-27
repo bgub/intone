@@ -11,7 +11,6 @@ from intone._native import (
     is_supported_language,
     normalize,
     pos_tag,
-    split_by_chars,
     spoken_len,
     strip_markdown,
     tokenize_en,
@@ -32,7 +31,6 @@ __all__ = [
     "spoken_len",
     "clean_text",
     "strip_markdown",
-    "split_by_chars",
     "tokenize_en",
     "is_supported_language",
 ]

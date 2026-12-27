@@ -28,16 +28,6 @@ const WASM_EXPORTS = [
   "normalizerVersion",
 ].join(",\n  ");
 
-const CREATE_STREAM_FN = `export function createStream(options) {
-  const inner = new StreamChunker(options);
-  return {
-    push: (delta) => inner.push(delta),
-    flush: () => inner.flush(),
-    reset: () => inner.reset(),
-    free: () => inner.free(),
-  };
-}`;
-
 function run(cmd, args, cwd = repoRoot) {
   execFileSync(cmd, args, { cwd, stdio: "inherit" });
 }
@@ -116,8 +106,6 @@ export async function posTag(text, url) {
   return (await cachedTaggerPromise).tagText(text);
 }
 
-${CREATE_STREAM_FN}
-
 export {
   init,
   ${WASM_EXPORTS},
@@ -151,8 +139,6 @@ export function posTag(text) {
   return loadEnPosTagger().tagText(text);
 }
 
-${CREATE_STREAM_FN}
-
 export {
   init,
   ${WASM_EXPORTS},
@@ -163,8 +149,8 @@ export default async function ready() {}
 );
 
 const sharedTypes = `export type MarkdownMode = "keep" | "strip";
-export type TagPreset = "ssml" | "bracketed" | "angleTags" | "angle_tags" | "parenthesized";
-export type TagMode = "preserve" | "strip";
+export type TagKind = "ssml" | "bracketed" | "angleTags" | "parenthesized";
+export type TagMode = "preserve" | "strip" | "text";
 export type BreakKind = "none" | "clause" | "sentence" | "paragraph";
 
 export type LexiconEntry =
@@ -183,10 +169,11 @@ export interface PosToken {
 }
 
 export interface NormalizeOptions {
+  /** Language code, regional tag ("en-GB"), or "auto". Default: "en" (US conventions). */
   lang?: string;
-  variety?: string;
   markdown?: MarkdownMode;
-  tags?: Partial<Record<TagPreset, TagMode>>;
+  /** Unset kinds keep their defaults: ssml and bracketed are preserved, the rest is plain text. */
+  tags?: Partial<Record<TagKind, TagMode>>;
   preservePatterns?: string[];
   lexicon?: Record<string, LexiconEntry>;
   ipaFormat?: "markdown" | "ssml" | "slashes" | "raw" | (string & {});
@@ -194,33 +181,19 @@ export interface NormalizeOptions {
 }
 
 export interface ChunkOptions extends NormalizeOptions {
+  /** Longest chunk; CJK syllables count as 2.5 characters. Default: 280. */
   maxChars?: number;
-  minChars?: number;
-  bySentence?: boolean;
-  weighted?: boolean;
+  /** Minimum chunk length, or a ramp per chunk. Default: 0, or [20, 60, 120] when streaming. */
+  minChars?: number | number[];
+  /** Extra abbreviations that don't end a sentence. */
   abbreviations?: string[];
-}
-
-export interface StreamOptions extends NormalizeOptions {
-  maxChars?: number;
-  schedule?: number[];
-  weighted?: boolean;
-  abbreviations?: string[];
-}
-
-export interface TextStream {
-  push(delta: string): Chunk[];
-  flush(): Chunk[];
-  reset(): void;
-  free(): void;
 }
 
 export function normalize(text: string, options?: string | NormalizeOptions): string;
 export function chunk(text: string, options?: string | ChunkOptions): Chunk[];
-export function createStream(options?: string | StreamOptions): TextStream;
 
 export class StreamChunker {
-  constructor(options?: string | StreamOptions);
+  constructor(options?: string | ChunkOptions);
   push(delta: string): Chunk[];
   flush(): Chunk[];
   reset(): void;

@@ -51,7 +51,7 @@ fn normalize_positional_and_stdin() {
     );
 
     let stdin_out = run_cli(
-        &["-l", "en", "--variety", "en-GB", "--json"],
+        &["-l", "en-GB", "--json"],
         Some("10⁻¹²\n"),
     );
     assert!(stdin_out.status.success());
@@ -77,7 +77,7 @@ fn chunk_with_custom_abbrev_and_json() {
 #[test]
 fn stream_mode_reads_lines_and_flushes_json() {
     let out = run_cli(
-        &["-m", "--stream", "--schedule", "15,60", "--json"],
+        &["-m", "--stream", "--min-chars", "15,60", "--json"],
         Some("Hello **Dr. Chen**, your order is $12.50.\nNext line here!\n"),
     );
     assert!(out.status.success());
@@ -133,6 +133,8 @@ fn invalid_flags_exit_with_code_2() {
         &["--replace", "missing-equals"][..],
         &["--ipa-format", "bogus"][..],
         &["--max-chars", "not-a-number"][..],
+        &["--min-chars", "1,x"][..],
+        &["--lang", "english", "hi"][..],
     ] {
         let out = run_cli(bad_args, None);
         assert_eq!(

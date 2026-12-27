@@ -1,7 +1,7 @@
 //! Multilingual TTS text normalizer (`NORMALIZER_VERSION = "5.0.2"`).
 //! Covers all 25 languages (`en`, `fr`, `es`, `pt`, `de`, `cs`, `it`, `ru`, `uk`,
 //! `pl`, `nl`, `sv`, `tr`, `ar`, `fa`, `ur`, `hi`, `bn`, `th`, `vi`, `id`, `zh`,
-//! `yue`, `ja`, `ko`), pluggable sentinel preservation, and Unicode cleanup.
+//! `yue`, `ja`, `ko`) and Unicode cleanup.
 
 mod ar;
 mod bn;
@@ -30,54 +30,39 @@ mod ur;
 mod vi;
 mod zh;
 
-use crate::markup::{IpaFormat, Stash, TagMode};
+use crate::language::{Locale, UnsupportedLanguage};
 use common::collapse_ws;
 use regex::Regex;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
-pub use ar::{ar_decimal_to_words, ar_int_to_words, normalize_ar};
-pub use bn::{bn_decimal_to_words, bn_int_to_words, normalize_bn};
-pub use cs::{cs_decimal_to_words, cs_int_to_words, normalize_cs};
-pub use de::{de_decimal_to_words, de_int_to_words, normalize_de};
-pub use en::{
-    en_decimal_to_words, en_digits_to_words, en_int_to_words, en_ordinal_to_words,
-    en_year_to_words, normalize_en,
-};
-pub use es::{es_decimal_to_words, es_int_to_words, normalize_es};
-pub use fa::{fa_decimal_to_words, fa_int_to_words, normalize_fa};
-pub use fr::{fr_decimal_to_words, fr_int_to_words, fr_ordinal_to_words, normalize_fr};
-pub use hi::{hi_decimal_to_words, hi_int_to_words, normalize_hi};
-pub use id::{id_decimal_to_words, id_int_to_words, normalize_id};
-pub use it::{it_decimal_to_words, it_int_to_words, normalize_it};
-pub use ja::{ja_decimal_to_words, ja_int_to_words, normalize_ja};
-pub use ko::{ko_decimal_to_words, ko_int_to_words, normalize_ko};
-pub use nl::{nl_decimal_to_words, nl_int_to_words, normalize_nl};
-pub use pl::{normalize_pl, pl_decimal_to_words, pl_int_to_words};
-pub use pt::{normalize_pt, pt_decimal_to_words, pt_int_to_words};
-pub use ru::{normalize_ru, ru_decimal_to_words, ru_int_to_words};
-pub use sv::{normalize_sv, sv_decimal_to_words, sv_int_to_words};
-pub use th::{normalize_th, th_decimal_to_words, th_int_to_words};
-pub use tr::{normalize_tr, tr_decimal_to_words, tr_int_to_words};
-pub use uk::{normalize_uk, uk_decimal_to_words, uk_int_to_words};
-pub use ur::{normalize_ur, ur_decimal_to_words, ur_int_to_words};
-pub use vi::{normalize_vi, vi_decimal_to_words, vi_int_to_words};
-pub use zh::{normalize_yue, normalize_zh, zh_int_to_words};
+use ar::normalize_ar;
+use bn::normalize_bn;
+use cs::normalize_cs;
+use de::normalize_de;
+use en::normalize_en;
+use es::normalize_es;
+use fa::normalize_fa;
+use fr::normalize_fr;
+use hi::normalize_hi;
+use id::normalize_id;
+use it::normalize_it;
+use ja::normalize_ja;
+use ko::normalize_ko;
+use nl::normalize_nl;
+use pl::normalize_pl;
+use pt::normalize_pt;
+use ru::normalize_ru;
+use sv::normalize_sv;
+use th::normalize_th;
+use tr::normalize_tr;
+use uk::normalize_uk;
+use ur::normalize_ur;
+use vi::normalize_vi;
+use zh::{normalize_yue, normalize_zh};
 
 pub const NORMALIZER_VERSION: &str = "5.0.2";
-
-/// All 25 languages with dedicated numeric/unit/date/currency normalization rules.
-/// Any other ISO-639 code still runs Unicode cleanup (`clean_text`).
-pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "en", "fr", "es", "pt", "de", "cs", "it", "ru", "uk", "pl", "nl", "sv", "tr", "ar", "fa", "ur",
-    "hi", "bn", "th", "vi", "id", "zh", "yue", "ja", "ko",
-];
-
-/// Returns `true` if `language` has dedicated normalization rules beyond [`clean_text`].
-pub fn is_supported_language(language: &str) -> bool {
-    SUPPORTED_LANGUAGES.contains(&language)
-}
 
 // Unicode decimal digits occur in consecutive groups of ten. Convert them
 // only for languages with rules that interpret numbers, leaving other scripts untouched.
@@ -114,7 +99,13 @@ fn is_ascii_or_pua_sentinel(text: &str) -> bool {
 
 /// Strip emojis/control/format characters (preserving ZWNJ/ZWJ for scripts that need them),
 /// normalize curly apostrophes for Latin scripts, collapse whitespace, and NFC-normalize.
-pub fn clean_text(text: &str, language: &str) -> String {
+///
+/// This is the cleanup [`normalize`](crate::normalize) runs first; it leaves numbers alone.
+pub fn clean_text(text: &str, lang: &str) -> Result<String, UnsupportedLanguage> {
+    Ok(clean(text, Locale::resolve(lang, text)?.lang))
+}
+
+pub(crate) fn clean(text: &str, language: &str) -> String {
     // Fast path: ASCII (+ internal PUA sentinels) is already NFC and contains no emojis,
     // curly quotes, or Unicode Format characters.
     if is_ascii_or_pua_sentinel(text) {
@@ -188,35 +179,20 @@ pub fn clean_text(text: &str, language: &str) -> String {
 // Public entry points
 // ============================================================================
 
-/// Low-level borrowed options for zero-allocation callers (e.g. passing a closure for
-/// `is_known_en_word` without building a `HashSet`). For most callers, use [`crate::Options`].
-#[derive(Default)]
-pub struct NormalizeOptions<'a> {
-    /// Optional regional variety (e.g. `"en-US"`, `"en-GB"`, `"en-AU"`).
-    pub variety: Option<&'a str>,
-    /// Optional predicate returning `true` for known English words (used to avoid
-    /// spelling out common ALL-CAPS English words like `"THE"` or `"STOP"`).
-    pub is_known_en_word: Option<&'a dyn Fn(&str) -> bool>,
-    /// Optional caller-supplied regexes whose matches are preserved verbatim
-    /// across normalization passes (e.g. SSML tags or custom phoneme markup).
-    pub preserve_patterns: &'a [&'a Regex],
-}
-
 /// Run the per-language rule-based normalization pass on already-cleaned/stashed text.
 pub(crate) fn normalize_core(
     text: &str,
-    language: &str,
-    variety: Option<&str>,
+    locale: Locale,
     is_known_en_word: &dyn Fn(&str) -> bool,
 ) -> String {
-    let s: Cow<'_, str> = if is_supported_language(language) && !text.is_ascii() {
-        Cow::Owned(text.chars().map(ascii_decimal).collect())
-    } else {
+    let s: Cow<'_, str> = if text.is_ascii() {
         Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().map(ascii_decimal).collect())
     };
 
-    match language {
-        "en" => normalize_en(&s, is_known_en_word, variety),
+    match locale.lang {
+        "en" => normalize_en(&s, is_known_en_word, locale.american),
         "fr" => normalize_fr(&s),
         "es" => normalize_es(&s),
         "pt" => normalize_pt(&s),
@@ -241,27 +217,6 @@ pub(crate) fn normalize_core(
         "yue" => normalize_yue(&s),
         "ja" => normalize_ja(&s),
         "ko" => normalize_ko(&s),
-        _ => s.into_owned(),
+        other => unreachable!("no normalizer for {other}"),
     }
-}
-
-/// Normalize text for TTS with low-level borrowed [`NormalizeOptions`].
-pub fn normalize_with(text: &str, language: &str, opts: &NormalizeOptions<'_>) -> String {
-    let mut s = clean_text(text, language);
-    if s.is_empty() {
-        return s;
-    }
-
-    let mut stash = Stash::new();
-    for &re in opts.preserve_patterns {
-        s = stash.stash_regex(&s, re, TagMode::Preserve);
-    }
-
-    let no_known = |_: &str| false;
-    let known: &dyn Fn(&str) -> bool = opts.is_known_en_word.unwrap_or(&no_known);
-    let norm = normalize_core(&s, language, opts.variety, known);
-    if norm.is_empty() {
-        return norm;
-    }
-    stash.restore_string(norm, &IpaFormat::default())
 }

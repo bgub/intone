@@ -5,8 +5,8 @@ NORMALIZER_VERSION: str
 SUPPORTED_LANGUAGES: list[str]
 
 MarkdownMode = Literal["keep", "strip"]
-TagPreset = Literal["ssml", "bracketed", "angle_tags", "parenthesized"]
-TagMode = Literal["preserve", "strip"]
+TagKind = Literal["ssml", "bracketed", "angle_tags", "parenthesized"]
+TagMode = Literal["preserve", "strip", "text"]
 BreakKind = Literal["none", "clause", "sentence", "paragraph"]
 
 class SpokenEntry(TypedDict, total=False):
@@ -27,9 +27,8 @@ def normalize(
     text: str,
     lang: str = "en",
     *,
-    variety: Optional[str] = None,
     markdown: MarkdownMode = "keep",
-    tags: Optional[dict[TagPreset, TagMode]] = None,
+    tags: Optional[dict[TagKind, TagMode]] = None,
     preserve_patterns: Optional[Sequence[str]] = None,
     lexicon: Optional[dict[str, LexiconEntry]] = None,
     ipa_format: str = "markdown",
@@ -40,14 +39,11 @@ def chunk(
     text: str,
     max_chars: int = 280,
     *,
-    min_chars: int = 0,
-    by_sentence: bool = True,
-    weighted: bool = False,
+    min_chars: Union[int, Sequence[int], None] = None,
     abbreviations: Optional[Sequence[str]] = None,
     lang: str = "en",
-    variety: Optional[str] = None,
     markdown: MarkdownMode = "keep",
-    tags: Optional[dict[TagPreset, TagMode]] = None,
+    tags: Optional[dict[TagKind, TagMode]] = None,
     preserve_patterns: Optional[Sequence[str]] = None,
     lexicon: Optional[dict[str, LexiconEntry]] = None,
     ipa_format: str = "markdown",
@@ -60,12 +56,10 @@ class StreamChunker:
         lang: str = "en",
         *,
         max_chars: int = 280,
-        schedule: Optional[Sequence[int]] = None,
-        weighted: bool = False,
+        min_chars: Union[int, Sequence[int], None] = None,
         abbreviations: Optional[Sequence[str]] = None,
-        variety: Optional[str] = None,
         markdown: MarkdownMode = "keep",
-        tags: Optional[dict[TagPreset, TagMode]] = None,
+        tags: Optional[dict[TagKind, TagMode]] = None,
         preserve_patterns: Optional[Sequence[str]] = None,
         lexicon: Optional[dict[str, LexiconEntry]] = None,
         ipa_format: str = "markdown",
@@ -91,12 +85,5 @@ def detect_language(text: str) -> Optional[str]: ...
 def spoken_len(text: str) -> int: ...
 def clean_text(text: str, lang: str = "en") -> str: ...
 def strip_markdown(text: str) -> str: ...
-def split_by_chars(
-    text: str,
-    max_chars: int = 280,
-    *,
-    by_sentence: bool = True,
-    min_chars: int = 0,
-) -> list[tuple[str, bool]]: ...
 def tokenize_en(text: str) -> list[str]: ...
 def is_supported_language(lang: str) -> bool: ...

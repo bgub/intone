@@ -11,78 +11,67 @@
 //! use intone::{chunk, detect_language, normalize, BreakKind};
 //!
 //! assert_eq!(
-//!     normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en"),
+//!     normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en")?,
 //!     "Doctor Chen arrives at three forty-five P M with twelve dollars and fifty cents."
 //! );
 //! assert_eq!(detect_language("Guten Morgen, wie geht es dir?"), Some("de"));
 //!
-//! let chunks = chunk("Dr. Lu said hello.\n\nNext paragraph.", 40, "en");
+//! let chunks = chunk("Dr. Lu said hello.\n\nNext paragraph.", 40, "en")?;
 //! assert_eq!(chunks.len(), 2);
 //! assert_eq!(chunks[0].break_after, BreakKind::Paragraph);
+//! # Ok::<_, intone::UnsupportedLanguage>(())
 //! ```
 //!
-//! # Configured pipeline (Markdown, audio tags, custom respellings & IPA)
+//! # Markdown, audio tags, and custom pronunciations
 //!
 //! ```
-//! use intone::{
-//!     normalize, Entry, IpaFormat, Lexicon, Markdown, Options, TagMode, TagPreset,
-//! };
+//! use intone::{normalize, Entry, Lexicon, Markdown, Options, TagMode, Tags};
 //!
 //! let opts = Options {
-//!     lang: "en".into(),
 //!     markdown: Markdown::Strip,
-//!     tags: vec![
-//!         (TagPreset::Bracketed, TagMode::Preserve),
-//!         (TagPreset::Parenthesized, TagMode::Strip),
-//!     ],
+//!     tags: Tags {
+//!         parenthesized: TagMode::Strip,
+//!         ..Default::default() // keeps SSML and [bracketed] tags
+//!     },
 //!     lexicon: Lexicon::from([
-//!         ("kubectl", Entry::respell_ci("kube control")),
+//!         ("kubectl", Entry::respell("kube control")),
 //!         ("Pokka", Entry::ipa("pˈoʊkə")),
 //!     ]),
-//!     ipa_format: IpaFormat::Markdown,
-//!     ..Default::default()
+//!     ..Options::new("en")
 //! };
 //!
 //! assert_eq!(
-//!     normalize("Run **kubectl** with Pokka [laughs] at $5 (sighs)!", &opts),
+//!     normalize("Run **kubectl** with Pokka [laughs] at $5 (sighs)!", &opts)?,
 //!     "Run kube control with [Pokka](/pˈoʊkə/) [laughs] at five dollars!"
 //! );
+//! # Ok::<_, intone::UnsupportedLanguage>(())
 //! ```
 //!
-//! # Embedded English POS tagger
+//! # English part-of-speech tags
 //!
 //! ```
 //! # #[cfg(feature = "embedded-en-pos")]
 //! # {
-//! let tagged = intone::pos_tag("She read the book yesterday.");
+//! let tagged = intone::pos::pos_tag("She read the book yesterday.");
 //! assert_eq!(tagged[1], ("read", "VBD"));
 //! # }
 //! ```
 
 #![forbid(unsafe_code)]
 
-pub mod chunking;
-pub mod language;
-pub mod markup;
-pub mod normalizer;
-pub mod pipeline;
-pub mod pos_tagger;
-pub mod stream;
+mod chunking;
+mod language;
+mod markup;
+mod normalizer;
+mod pipeline;
+pub mod pos;
+mod stream;
 
-pub use chunking::{
-    chunk_with_breaks, split as split_chunks, split_by_chars, spoken_len, BreakKind, Chunk,
-    ChunkConfig,
+pub use chunking::{spoken_len, BreakKind, Chunk, ChunkConfig};
+pub use language::{
+    detect as detect_language, is_supported_language, UnsupportedLanguage, SUPPORTED_LANGUAGES,
 };
-pub use language::detect as detect_language;
-pub use markup::{
-    strip_markdown, Entry, IpaFormat, Lexicon, Markdown, Pronunciation, TagMode, TagPreset,
-};
-pub use normalizer::{
-    clean_text, is_supported_language, normalize_with, NormalizeOptions, NORMALIZER_VERSION,
-    SUPPORTED_LANGUAGES,
-};
+pub use markup::{strip_markdown, Entry, IpaFormat, Lexicon, Markdown, TagMode, Tags};
+pub use normalizer::{clean_text, NORMALIZER_VERSION};
 pub use pipeline::{chunk, chunk_with, normalize, IntoOptions, Options};
-#[cfg(feature = "embedded-en-pos")]
-pub use pos_tagger::pos_tag;
-pub use pos_tagger::{tokenize_en, EnPosTagger};
-pub use stream::{StreamChunker, StreamConfig};
+pub use stream::StreamChunker;
