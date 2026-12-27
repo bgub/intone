@@ -16,6 +16,7 @@ def test_quick_functions():
         == "Doctor Chen arrives at three forty-five P M with twelve dollars and fifty cents."
     )
     assert intone.detect_language("Guten Morgen, wie geht es dir?") == "de"
+    assert intone.detect_language("OK") is None
     assert intone.normalize("Guten Morgen, es kostet 12,50 €.", "auto") == (
         "Guten Morgen, es kostet zwölf Euro fünfzig."
     )

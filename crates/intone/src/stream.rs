@@ -15,6 +15,9 @@ use crate::pipeline::{normalize_as, normalize_paragraphs, IntoOptions, Options};
 
 const DEFAULT_RAMP: &[usize] = &[20, 60, 120];
 
+/// With `"auto"`, hold back the first chunk until the language is clear or this much text is in.
+const MAX_DETECTION_WAIT: usize = 80;
+
 /// Stateful incremental normalizer & chunker for streaming LLM token deltas into TTS.
 #[derive(Debug, Clone)]
 pub struct StreamChunker {
@@ -32,7 +35,9 @@ pub struct StreamChunker {
 impl StreamChunker {
     /// Pass either a number (`max_chars`) or a [`ChunkConfig`], and a language or [`Options`].
     ///
-    /// With `"auto"`, the language is detected from the first chunk and kept until [`reset`].
+    /// With `"auto"`, the first chunk waits until the text makes the language clear (or about 80
+    /// characters are in), and that language is kept until [`reset`]. Until it is clear, text is
+    /// read as English.
     ///
     /// [`reset`]: Self::reset
     pub fn new<'a>(
@@ -60,9 +65,12 @@ impl StreamChunker {
         self.detected_locale = None;
     }
 
-    fn locale(&mut self, sample: &str) -> Locale {
-        self.fixed_locale
-            .unwrap_or_else(|| *self.detected_locale.get_or_insert_with(|| Locale::detect(sample)))
+    /// The stream's language, or `None` if the buffered text doesn't settle it yet.
+    fn locale(&mut self) -> Option<Locale> {
+        if self.fixed_locale.or(self.detected_locale).is_none() {
+            self.detected_locale = Locale::detect(&self.buf);
+        }
+        self.fixed_locale.or(self.detected_locale)
     }
 
     fn inside_open_code_fence(&self) -> bool {
@@ -82,11 +90,15 @@ impl StreamChunker {
             let Some((cut_byte, brk)) = self.find_safe_cut(min_target, self.emitted == 0) else {
                 break;
             };
+            let locale = self.locale();
+            if locale.is_none() && self.emitted == 0 && spoken_len(&self.buf) < MAX_DETECTION_WAIT {
+                break;
+            }
             let raw_piece = self.buf[..cut_byte].to_string();
             self.buf = self.buf[cut_byte..]
                 .trim_start_matches([' ', '\t', '\r', '\n'])
                 .to_string();
-            self.emit_normalized(&raw_piece, brk, &mut out);
+            self.emit_normalized(&raw_piece, brk, locale.unwrap_or_default(), &mut out);
         }
         out
     }
@@ -97,8 +109,8 @@ impl StreamChunker {
             self.buf.clear();
             return Vec::new();
         }
+        let locale = self.locale().unwrap_or_default();
         let remaining = std::mem::take(&mut self.buf);
-        let locale = self.locale(&remaining);
         let chunks = split_spoken(
             &normalize_paragraphs(&remaining, locale, &self.opts),
             self.max_chars,
@@ -110,8 +122,13 @@ impl StreamChunker {
         chunks
     }
 
-    fn emit_normalized(&mut self, raw: &str, brk: BreakKind, out: &mut Vec<Chunk>) {
-        let locale = self.locale(raw);
+    fn emit_normalized(
+        &mut self,
+        raw: &str,
+        brk: BreakKind,
+        locale: Locale,
+        out: &mut Vec<Chunk>,
+    ) {
         let norm = normalize_as(raw, locale, &self.opts);
         if norm.is_empty() {
             return;

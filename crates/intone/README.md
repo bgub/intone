@@ -6,7 +6,7 @@ Compiles cleanly to native CPU and `wasm32-unknown-unknown` with zero Python, C/
 
 ## Features
 
-- **25 languages**: `en`, `fr`, `es`, `pt`, `de`, `cs`, `it`, `ru`, `uk`, `pl`, `nl`, `sv`, `tr`, `ar`, `fa`, `ur`, `hi`, `bn`, `th`, `vi`, `id`, `zh`, `yue`, `ja`, `ko` (plus regional tags like `"en-GB"` and `"auto"` script + trigram language detection).
+- **25 languages**: `en`, `fr`, `es`, `pt`, `de`, `cs`, `it`, `ru`, `uk`, `pl`, `nl`, `sv`, `tr`, `ar`, `fa`, `ur`, `hi`, `bn`, `th`, `vi`, `id`, `zh`, `yue`, `ja`, `ko` (plus regional tags like `"en-GB"` and `"auto"` language detection; `detect_language` returns `None` when text is too short or ambiguous to tell, and `"auto"` then reads it as English).
 - **Rich text normalization**: numbers, ordinals, decimals, currencies, percentages, dates, times, URLs, emails, versions, phone numbers, units, and abbreviations.
 - **Functional `Options` pipeline (`normalize`, `chunk`, `chunk_with`)**:
   - **Markdown stripping** (`Markdown::Strip`) for LLM-to-TTS streaming.

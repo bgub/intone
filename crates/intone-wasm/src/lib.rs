@@ -270,7 +270,7 @@ impl EnPosTagger {
     }
 }
 
-/// Detect the language of `text` using zero-ML script + trigram scoring.
+/// Detect the language of `text`, or `undefined` if it is too short or ambiguous to tell.
 #[wasm_bindgen(js_name = detectLanguage)]
 pub fn detect_language(text: &str) -> Option<String> {
     intone::detect_language(text).map(str::to_string)

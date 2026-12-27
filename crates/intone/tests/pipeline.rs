@@ -445,3 +445,39 @@ fn a_time_at_the_end_of_a_sentence_still_splits_chunks() {
         ["The shop closes at five P M on Friday.", "It opens at nine A M.", "Bring your bag."]
     );
 }
+
+#[test]
+fn auto_stream_waits_for_a_clear_language() {
+    let run = |deltas: &[&str]| {
+        let config = intone::ChunkConfig {
+            min_chars: Some(vec![0]),
+            ..Default::default()
+        };
+        let mut stream = intone::StreamChunker::new(config, "auto").unwrap();
+        let mut out: Vec<Vec<String>> = deltas
+            .iter()
+            .map(|d| stream.push(d).into_iter().map(|c| c.text).collect())
+            .collect();
+        out.push(stream.flush().into_iter().map(|c| c.text).collect());
+        out
+    };
+
+    // "OK." could be anything, so it waits for the sentence that settles it.
+    assert_eq!(
+        run(&["OK. D", "as macht 12 Euro. Bis", " morgen!"]),
+        [
+            vec![],
+            vec!["OK.".to_string(), "Das macht zwölf Euro.".into()],
+            vec![],
+            vec!["Bis morgen!".into()],
+        ]
+    );
+    // Clear from the start: no delay.
+    assert_eq!(run(&["Guten Morgen! E", "s ist 9 Uhr."])[0], ["Guten Morgen!"]);
+
+    // Never clear: gives up after a while and reads it as English.
+    let digits = run(&["1 2 3. "; 20]);
+    let first = digits.iter().position(|chunks| !chunks.is_empty()).unwrap();
+    assert!((5..20).contains(&first), "{first}");
+    assert_eq!(digits[first][0], "one two three.");
+}

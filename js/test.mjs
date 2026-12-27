@@ -31,6 +31,7 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
     "Doctor Chen arrives at three forty-five P M with twelve dollars and fifty cents.",
   );
   assert.equal(detectLanguage("Guten Morgen, wie geht es dir?"), "de");
+  assert.equal(detectLanguage("OK"), undefined);
   assert.equal(
     normalize("Guten Morgen, es kostet 12,50 €.", "auto"),
     "Guten Morgen, es kostet zwölf Euro fünfzig.",

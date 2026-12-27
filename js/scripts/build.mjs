@@ -207,6 +207,7 @@ export class EnPosTagger {
   free(): void;
 }
 
+/** \`undefined\` if the text is too short or ambiguous to tell, or in an unsupported language. */
 export function detectLanguage(text: string): string | undefined;
 export function spokenLen(text: string): number;
 export function stripMarkdown(text: string): string;
