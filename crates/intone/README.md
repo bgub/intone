@@ -13,7 +13,7 @@ Compiles cleanly to native CPU and `wasm32-unknown-unknown` with zero Python, C/
   - **Audio / SSML / stage-direction tags** (`Tags`): preserve, strip, or normalize each kind. SSML and `[bracketed]` tags are preserved by default.
   - **Custom pronunciation lexicon**: spoken respellings (`Entry::respell`) and IPA overrides (`Entry::ipa`) rendered as Markdown `[word](/ipa/)`, SSML `<phoneme>`, `/ipa/`, raw IPA, or custom templates.
   - **Multilingual chunking**: abbreviation-, quote-, and markup-safe sentence/clause chunker with `min_chars` fragment merging, balanced oversized splits, and `BreakKind` pause hints.
-- **Compact English POS tagger (`intone::pos`)**: `1.22 MB` int8 Averaged Perceptron (`embedded-en-pos` feature) with Misaki heteronym helpers (`read`, `lead`, `live`, `wind`, `Polish`/`polish`, `used to`, etc.).
+- **Compact English POS tagger (`intone::pos`)**: `1.22 MB` int8 Averaged Perceptron (`embedded-en-pos` feature, Penn Treebank tags) for heteronym disambiguation (`read`, `lead`, `live`, `wind`, etc.).
 
 ## Quick Start
 

@@ -637,7 +637,6 @@ fn regional_tags_normalize_and_unknown_languages_fail() {
     for lang in ["fi", "english", ""] {
         let err = intone::normalize("It costs $5", lang).unwrap_err();
         assert!(err.to_string().contains("'auto'"), "{err}");
-        assert!(intone::clean_text("x", lang).is_err());
     }
 }
 

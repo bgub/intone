@@ -3,7 +3,6 @@ use intone::{
     Entry, IpaFormat, Lexicon, Markdown, Options, StreamChunker, TagMode, Tags, UnsupportedLanguage,
 };
 use regex::Regex;
-use std::collections::HashSet;
 
 #[test]
 fn markdown_stripping_preserves_snake_case_and_clean_prose() {
@@ -275,11 +274,10 @@ fn slavic_ordinal_dates_and_preposition_declension() {
 }
 
 #[test]
-fn preserve_patterns_known_words_variety_and_chunk_with() {
+fn preserve_patterns_variety_and_chunk_with() {
     // Custom preserve_patterns protect arbitrary tokens like {{USER_ID_42}} from normalization
     let opts = Options {
         preserve_patterns: vec![Regex::new(r"\{\{[^}]+\}\}").unwrap()],
-        known_en_words: Some(HashSet::from(["hello".into()])),
         ..Options::new("en-GB")
     };
     assert_eq!(

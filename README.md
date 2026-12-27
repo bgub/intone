@@ -17,7 +17,7 @@ Built in pure Rust and published for **Rust** (`crates.io`), **Python** (`PyPI`)
   - Protects abbreviations across 12 languages (`Dr.`, `z.B.`, `M.`, `Sr.`, `г.`, …) plus custom domain `abbreviations` (`["Art.", "q.d."]`), dialogue quote attributions (`"Wait!" she shouted.`), CJK quote continuations (`「こんにちは。」と言った。`), inline IPA, and audio tags.
   - Balanced oversized splits preferring clauses → coordinating conjunctions (`and`, `but`, `because`, …) → words, plus `min_chars` to merge short sentences. CJK syllables count as 2.5 characters, so one limit gives similar spoken durations across scripts.
   - Incremental `StreamChunker` for streaming LLM deltas. `min_chars` can be a ramp (`[20, 60, 120]` by default when streaming) for fast TTFA on chunk 1 and larger natural chunks once audio playback is underway, plus open code-fence / tag / abbreviation lookahead.
-- **Compact English POS tagger (`pos_tag`, `EnPosTagger`)**: `1.22 MB` int8 Averaged Perceptron (`en_pos.bin.gz`, Penn Treebank tags) with Misaki heteronym resolution helpers (`read`, `lead`, `live`, `wind`, `Polish`/`polish`, `used to`, etc.). Works natively and in WebAssembly.
+- **Compact English POS tagger (`pos_tag`, `EnPosTagger`)**: `1.22 MB` int8 Averaged Perceptron (`en_pos.bin.gz`, Penn Treebank tags) for heteronym disambiguation (`read`, `lead`, `live`, `wind`, etc.). Works natively and in WebAssembly.
 
 ---
 

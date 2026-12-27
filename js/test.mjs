@@ -8,7 +8,6 @@ import {
   isSupportedLanguage,
   loadEnPosTagger,
   normalize,
-  normalizerVersion,
   posTag,
   spokenLen,
   StreamChunker,
@@ -22,7 +21,6 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
   assert.equal(supportedLanguages().length, 25);
   assert.equal(isSupportedLanguage("en"), true);
   assert.equal(isSupportedLanguage("xx"), false);
-  assert.ok(normalizerVersion().length > 0);
   assert.equal(spokenLen("Hello world"), 11);
   assert.equal(spokenLen("今天天气真好"), 15);
 
@@ -43,7 +41,7 @@ test("quick helpers, language detection, and inline IPA markdown stripping", () 
   );
 });
 
-test("functional pipeline with tags, lexicon, regional tag, preservePatterns, and knownEnWords", () => {
+test("functional pipeline with tags, lexicon, regional tag, and preservePatterns", () => {
   const opts = {
     lang: "en",
     markdown: "strip",
@@ -68,7 +66,6 @@ test("functional pipeline with tags, lexicon, regional tag, preservePatterns, an
     normalize("HELLO {{USER_42}}, temperature is 10⁻¹².", {
       lang: "en-GB",
       preservePatterns: ["\\{\\{[^}]+\\}\\}"],
-      knownEnWords: ["hello"],
     }),
     "HELLO {{USER_42}}, temperature is ten to the minus twelve.",
   );

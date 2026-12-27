@@ -80,7 +80,6 @@ fn build_options(
     preserve_patterns: Option<Vec<String>>,
     lexicon: Option<&Bound<'_, PyAny>>,
     ipa_format: &str,
-    known_en_words: Option<Vec<String>>,
 ) -> PyResult<Options> {
     let mut opts = Options {
         lang: lang.to_string(),
@@ -105,9 +104,6 @@ fn build_options(
             .downcast::<PyDict>()
             .map_err(|_| PyValueError::new_err("lexicon must be a dict"))?;
         opts.lexicon = parse_lexicon(dict)?;
-    }
-    if let Some(words) = known_en_words {
-        opts.known_en_words = Some(words.into_iter().map(|w| w.to_lowercase()).collect());
     }
     Ok(opts)
 }
@@ -164,7 +160,6 @@ fn tag_text_owned(tagger: &CorePosTagger, text: &str) -> Vec<(String, String)> {
     preserve_patterns = None,
     lexicon = None,
     ipa_format = "markdown",
-    known_en_words = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn normalize(
@@ -177,7 +172,6 @@ fn normalize(
     preserve_patterns: Option<Vec<String>>,
     lexicon: Option<&Bound<'_, PyAny>>,
     ipa_format: &str,
-    known_en_words: Option<Vec<String>>,
 ) -> PyResult<String> {
     let opts = build_options(
         lang,
@@ -187,7 +181,6 @@ fn normalize(
         preserve_patterns,
         lexicon,
         ipa_format,
-        known_en_words,
     )?;
     py.allow_threads(|| intone::normalize(text, &opts))
         .map_err(lang_error)
@@ -207,7 +200,6 @@ fn normalize(
     preserve_patterns = None,
     lexicon = None,
     ipa_format = "markdown",
-    known_en_words = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn chunk<'py>(
@@ -223,7 +215,6 @@ fn chunk<'py>(
     preserve_patterns: Option<Vec<String>>,
     lexicon: Option<&Bound<'_, PyAny>>,
     ipa_format: &str,
-    known_en_words: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let opts = build_options(
         lang,
@@ -233,7 +224,6 @@ fn chunk<'py>(
         preserve_patterns,
         lexicon,
         ipa_format,
-        known_en_words,
     )?;
     let cfg = build_chunk_config(max_chars, min_chars, abbreviations);
     let chunks = py
@@ -263,7 +253,6 @@ impl PyStreamChunker {
         preserve_patterns = None,
         lexicon = None,
         ipa_format = "markdown",
-        known_en_words = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -277,7 +266,6 @@ impl PyStreamChunker {
         preserve_patterns: Option<Vec<String>>,
         lexicon: Option<&Bound<'_, PyAny>>,
         ipa_format: &str,
-        known_en_words: Option<Vec<String>>,
     ) -> PyResult<Self> {
         let opts = build_options(
             lang,
@@ -287,7 +275,6 @@ impl PyStreamChunker {
             preserve_patterns,
             lexicon,
             ipa_format,
-            known_en_words,
         )?;
         let cfg = build_chunk_config(max_chars, min_chars, abbreviations);
         Ok(Self {
@@ -385,12 +372,6 @@ fn spoken_len(text: &str) -> usize {
 }
 
 #[pyfunction]
-#[pyo3(signature = (text, lang = "en"))]
-fn clean_text(text: &str, lang: &str) -> PyResult<String> {
-    intone::clean_text(text, lang).map_err(lang_error)
-}
-
-#[pyfunction]
 fn strip_markdown(text: &str) -> String {
     intone::strip_markdown(text)
 }
@@ -417,11 +398,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pos_tag, m)?)?;
     m.add_function(wrap_pyfunction!(detect_language, m)?)?;
     m.add_function(wrap_pyfunction!(spoken_len, m)?)?;
-    m.add_function(wrap_pyfunction!(clean_text, m)?)?;
     m.add_function(wrap_pyfunction!(strip_markdown, m)?)?;
     m.add_function(wrap_pyfunction!(tokenize_en, m)?)?;
     m.add_function(wrap_pyfunction!(is_supported_language, m)?)?;
     m.add("SUPPORTED_LANGUAGES", intone::SUPPORTED_LANGUAGES.to_vec())?;
-    m.add("NORMALIZER_VERSION", intone::NORMALIZER_VERSION)?;
     Ok(())
 }

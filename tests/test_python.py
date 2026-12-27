@@ -50,13 +50,12 @@ def test_functional_pipeline_tags_and_lexicon():
         == 'Run kube control A P I with [Pokka](/pˈoʊkə/) [laughs] <break time="500ms"/> for five dollars!'
     )
 
-    # regional tag, preserve_patterns, known_en_words
+    # regional tag & preserve_patterns
     assert (
         intone.normalize(
             "HELLO {{USER_42}}, temperature is 10⁻¹².",
             "en-GB",
             preserve_patterns=[r"\{\{[^}]+\}\}"],
-            known_en_words=["hello"],
         )
         == "HELLO {{USER_42}}, temperature is ten to the minus twelve."
     )
@@ -174,7 +173,6 @@ def test_languages_tags_and_dates():
     for call in (
         lambda: intone.normalize("$5", "english"),
         lambda: intone.chunk("$5", lang="fi"),
-        lambda: intone.clean_text("$5", "fi"),
         lambda: intone.StreamChunker("fi"),
     ):
         with pytest.raises(ValueError, match="Unsupported language"):

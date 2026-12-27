@@ -1,7 +1,6 @@
 from typing import Literal, Optional, Sequence, TypedDict, Union
 
 __version__: str
-NORMALIZER_VERSION: str
 SUPPORTED_LANGUAGES: list[str]
 
 MarkdownMode = Literal["keep", "strip"]
@@ -33,7 +32,6 @@ def normalize(
     preserve_patterns: Optional[Sequence[str]] = None,
     lexicon: Optional[dict[str, LexiconEntry]] = None,
     ipa_format: str = "markdown",
-    known_en_words: Optional[Sequence[str]] = None,
 ) -> str: ...
 
 def chunk(
@@ -49,7 +47,6 @@ def chunk(
     preserve_patterns: Optional[Sequence[str]] = None,
     lexicon: Optional[dict[str, LexiconEntry]] = None,
     ipa_format: str = "markdown",
-    known_en_words: Optional[Sequence[str]] = None,
 ) -> list[Chunk]: ...
 
 class StreamChunker:
@@ -66,7 +63,6 @@ class StreamChunker:
         preserve_patterns: Optional[Sequence[str]] = None,
         lexicon: Optional[dict[str, LexiconEntry]] = None,
         ipa_format: str = "markdown",
-        known_en_words: Optional[Sequence[str]] = None,
     ) -> None: ...
     def push(self, delta: str) -> list[Chunk]: ...
     def flush(self) -> list[Chunk]: ...
@@ -87,7 +83,6 @@ class EnPosTagger:
 def detect_language(text: str) -> Optional[str]:
     """`None` if the text is too short or ambiguous to tell, or in an unsupported language."""
 def spoken_len(text: str) -> int: ...
-def clean_text(text: str, lang: str = "en") -> str: ...
 def strip_markdown(text: str) -> str: ...
 def tokenize_en(text: str) -> list[str]: ...
 def is_supported_language(lang: str) -> bool: ...

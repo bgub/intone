@@ -1,4 +1,4 @@
-//! Multilingual TTS text normalizer (`NORMALIZER_VERSION = "5.0.2"`).
+//! Multilingual TTS text normalizer.
 //! Covers all 25 languages (`en`, `fr`, `es`, `pt`, `de`, `cs`, `it`, `ru`, `uk`,
 //! `pl`, `nl`, `sv`, `tr`, `ar`, `fa`, `ur`, `hi`, `bn`, `th`, `vi`, `id`, `zh`,
 //! `yue`, `ja`, `ko`) and Unicode cleanup.
@@ -30,7 +30,7 @@ mod ur;
 mod vi;
 mod zh;
 
-use crate::language::{Locale, UnsupportedLanguage};
+use crate::language::Locale;
 use common::{collapse_ws, restore_final_period};
 use regex::Regex;
 use std::borrow::Cow;
@@ -61,8 +61,6 @@ use uk::normalize_uk;
 use ur::normalize_ur;
 use vi::normalize_vi;
 use zh::{normalize_yue, normalize_zh};
-
-pub const NORMALIZER_VERSION: &str = "5.0.2";
 
 // Unicode decimal digits occur in consecutive groups of ten. Convert them
 // only for languages with rules that interpret numbers, leaving other scripts untouched.
@@ -99,12 +97,6 @@ fn is_ascii_or_pua_sentinel(text: &str) -> bool {
 
 /// Strip emojis/control/format characters (preserving ZWNJ/ZWJ for scripts that need them),
 /// normalize curly apostrophes for Latin scripts, collapse whitespace, and NFC-normalize.
-///
-/// This is the cleanup [`normalize`](crate::normalize) runs first; it leaves numbers alone.
-pub fn clean_text(text: &str, lang: &str) -> Result<String, UnsupportedLanguage> {
-    Ok(clean(text, Locale::resolve(lang, text)?.lang))
-}
-
 pub(crate) fn clean(text: &str, language: &str) -> String {
     // Fast path: ASCII (+ internal PUA sentinels) is already NFC and contains no emojis,
     // curly quotes, or Unicode Format characters.
@@ -180,11 +172,7 @@ pub(crate) fn clean(text: &str, language: &str) -> String {
 // ============================================================================
 
 /// Run the per-language rule-based normalization pass on already-cleaned/stashed text.
-pub(crate) fn normalize_core(
-    text: &str,
-    locale: Locale,
-    is_known_en_word: &dyn Fn(&str) -> bool,
-) -> String {
+pub(crate) fn normalize_core(text: &str, locale: Locale) -> String {
     let s: Cow<'_, str> = if text.is_ascii() {
         Cow::Borrowed(text)
     } else {
@@ -192,7 +180,7 @@ pub(crate) fn normalize_core(
     };
 
     let out = match locale.lang {
-        "en" => normalize_en(&s, is_known_en_word, locale.american),
+        "en" => normalize_en(&s, locale.american),
         "fr" => normalize_fr(&s),
         "es" => normalize_es(&s),
         "pt" => normalize_pt(&s),

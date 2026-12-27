@@ -1251,10 +1251,7 @@ fn expand_en_title_abbrevs(s: &str) -> String {
     }
 }
 
-pub fn normalize_en<F>(text: &str, is_known_word: F, american: bool) -> String
-where
-    F: Fn(&str) -> bool,
-{
+pub fn normalize_en(text: &str, american: bool) -> String {
     let t = en_tables();
     let cfg = en_hard_cfg();
     let neg_word = if american { "negative" } else { "minus" };
@@ -1691,9 +1688,6 @@ where
                     return spell_out(w);
                 }
                 if shouted || t.short_caps.contains(w) {
-                    return w.to_string();
-                }
-                if is_known_word(w) || is_known_word(&w.to_ascii_lowercase()) {
                     return w.to_string();
                 }
                 if !w

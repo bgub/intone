@@ -7,7 +7,6 @@ use crate::markup::{strip_markdown, IpaFormat, Lexicon, Markdown, Stash, Tags};
 use crate::normalizer::{clean, normalize_core};
 use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 /// Plain configuration for [`normalize`], [`chunk`], and [`chunk_with`].
 ///
@@ -33,8 +32,6 @@ pub struct Options {
     pub lexicon: Lexicon,
     /// How IPA overrides render in normalized output.
     pub ipa_format: IpaFormat,
-    /// Optional set of lowercase known English words to prevent ALL-CAPS letter spelling.
-    pub known_en_words: Option<HashSet<String>>,
 }
 
 impl Default for Options {
@@ -47,7 +44,6 @@ impl Default for Options {
             preserve_patterns: Vec::new(),
             lexicon: Lexicon::new(),
             ipa_format: IpaFormat::default(),
-            known_en_words: None,
         }
     }
 }
@@ -115,12 +111,7 @@ fn normalize_paragraph(text: &str, locale: Locale, opts: &Options) -> String {
     s = stash.stash_lexicon(s, &opts.lexicon);
 
     let norm = if opts.expand {
-        let is_known = |w: &str| {
-            opts.known_en_words
-                .as_ref()
-                .is_some_and(|set| set.contains(w))
-        };
-        normalize_core(&s, locale, &is_known)
+        normalize_core(&s, locale)
     } else {
         s
     };

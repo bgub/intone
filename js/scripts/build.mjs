@@ -13,7 +13,6 @@ const wasmOutDir = resolve(distDir, "wasm");
 const assetsDir = resolve(jsDir, "assets");
 
 const WASM_EXPORTS = [
-  "initSync",
   "normalize",
   "chunk",
   "StreamChunker",
@@ -21,11 +20,9 @@ const WASM_EXPORTS = [
   "detectLanguage",
   "spokenLen",
   "stripMarkdown",
-  "cleanText",
   "supportedLanguages",
   "isSupportedLanguage",
   "tokenizeEn",
-  "normalizerVersion",
 ].join(",\n  ");
 
 function run(cmd, args, cwd = repoRoot) {
@@ -122,7 +119,8 @@ export default init;
 writeFileSync(
   resolve(distDir, "node.mjs"),
   `import { readFileSync } from "node:fs";
-import init, {
+import {
+  initSync,
   ${WASM_EXPORTS},
 } from "./wasm/intone_wasm.js";
 
@@ -143,12 +141,13 @@ export function posTag(text) {
   return cachedTagger.tagText(text);
 }
 
+export async function init() {}
+
 export {
-  init,
   ${WASM_EXPORTS},
 };
 
-export default async function ready() {}
+export default init;
 `,
 );
 
@@ -183,7 +182,6 @@ export interface NormalizeOptions {
   preservePatterns?: string[];
   lexicon?: Record<string, LexiconEntry>;
   ipaFormat?: "markdown" | "ssml" | "slashes" | "raw" | (string & {});
-  knownEnWords?: string[];
 }
 
 export interface ChunkOptions extends NormalizeOptions {
@@ -217,19 +215,17 @@ export class EnPosTagger {
 export function detectLanguage(text: string): string | undefined;
 export function spokenLen(text: string): number;
 export function stripMarkdown(text: string): string;
-export function cleanText(text: string, lang?: string): string;
 export function supportedLanguages(): string[];
 export function isSupportedLanguage(lang: string): boolean;
 export function tokenizeEn(text: string): string[];
-export function normalizerVersion(): string;
-export function init(moduleOrPath?: unknown): Promise<unknown>;
-export function initSync(module: unknown): unknown;
-export default init;
 `;
 
 writeFileSync(
   resolve(distDir, "node.d.ts"),
   `${sharedTypes}
+/** No-op in Node.js (WASM initializes synchronously on import); kept for isomorphic code. */
+export function init(): Promise<void>;
+export default init;
 export function loadEnPosTagger(): EnPosTagger;
 export function posTag(text: string): PosToken[];
 `,
@@ -238,6 +234,8 @@ export function posTag(text: string): PosToken[];
 writeFileSync(
   resolve(distDir, "web.d.ts"),
   `${sharedTypes}
+export function init(moduleOrPath?: unknown): Promise<unknown>;
+export default init;
 export function loadEnPosTagger(url?: string | URL): Promise<EnPosTagger>;
 export function posTag(text: string, url?: string | URL): Promise<PosToken[]>;
 `,

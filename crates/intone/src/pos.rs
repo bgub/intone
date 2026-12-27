@@ -1,4 +1,4 @@
-//! Compact English part-of-speech tagger (Penn Treebank tags) and Misaki heteronym resolver.
+//! Compact English part-of-speech tagger (Penn Treebank tags).
 //!
 //! An averaged perceptron with exact `i32` scoring over `i8` weights, loaded from a `PPOS` v1
 //! asset. The `embedded-en-pos` feature bundles the `1.22 MB` `en_pos.bin.gz` model.
@@ -111,95 +111,6 @@ pub fn tokenize_en(text: &str) -> Vec<&str> {
 pub fn pos_tag(text: &str) -> Vec<(&str, &'static str)> {
     EnPosTagger::embedded().tag_text(text)
 }
-
-/// Optional Misaki-dictionary heteronym resolution helpers built on top of [`EnPosTagger`].
-mod misaki {
-    use std::collections::HashMap;
-
-    const NON_POS_KEYS: &[&str] = &[
-        "STRONG",
-        "CONSONANT",
-        "VOWEL",
-        "ARGUE",
-        "DRAIN",
-        "SEW",
-        "None",
-    ];
-
-    /// Return true if a Misaki dict entry is POS-keyed (and not semantic/phonological/weak-strong).
-    pub fn is_resolvable_heteronym(entry: &HashMap<String, Option<String>>) -> bool {
-        !entry.keys().any(|k| NON_POS_KEYS.contains(&k.as_str()))
-    }
-
-    /// Resolve a Misaki heteronym dict using a Penn Treebank POS tag.
-    ///
-    /// Mirrors `Misaki heteronym resolution` bit-for-bit.
-    pub fn resolve_en_heteronym<'a>(
-        word: &str,
-        entry: &'a HashMap<String, Option<String>>,
-        tag: &str,
-        next_word: Option<&str>,
-    ) -> Option<&'a str> {
-        if !is_resolvable_heteronym(entry) {
-            return None;
-        }
-
-        let low = word.to_lowercase();
-
-        // `used`: /jˈust/ ONLY when immediately followed by "to" (case-insensitive);
-        // otherwise /jˈuzd/ ("He used a hammer").
-        if low == "used" {
-            let key = if next_word.is_some_and(|nw| nw.eq_ignore_ascii_case("to")) {
-                "VBD"
-            } else {
-                "DEFAULT"
-            };
-            return entry.get(key).and_then(|v| v.as_deref());
-        }
-
-        // `Polish` vs `polish`: capitalized `Polish` -> /pˈOlɪʃ/ unless verb ("Polish the silver");
-        // lowercase `polish` (verb or noun, e.g. "nail polish") -> /pˈɑlɪʃ/.
-        if low == "polish" {
-            let key = if word == "Polish" && !tag.starts_with("VB") {
-                "ADJ"
-            } else {
-                "VERB"
-            };
-            return entry.get(key).and_then(|v| v.as_deref());
-        }
-
-        // Exact PTB tag first (VBD, VBN, DT only — intentionally excluding VBP so
-        // present non-3sg "I read books" uses DEFAULT /ɹˈid/ instead of past tense).
-        if matches!(tag, "VBD" | "VBN" | "DT") {
-            if let Some(val) = entry.get(tag) {
-                return val.as_deref();
-            }
-        }
-
-        // Coarse Penn Treebank -> Misaki tag mapping.
-        let mapped = if tag.starts_with("NN") {
-            Some("NOUN")
-        } else if tag.starts_with("VB") {
-            Some("VERB")
-        } else if tag.starts_with("JJ") {
-            Some("ADJ")
-        } else if tag.starts_with("RB") {
-            Some("ADV")
-        } else {
-            None
-        };
-
-        if let Some(mkey) = mapped {
-            if let Some(val) = entry.get(mkey) {
-                return val.as_deref();
-            }
-        }
-
-        entry.get("DEFAULT").and_then(|v| v.as_deref())
-    }
-}
-
-pub use misaki::{is_resolvable_heteronym, resolve_en_heteronym};
 
 #[inline]
 fn norm_word(w: &str) -> Cow<'_, str> {
@@ -614,14 +525,6 @@ impl EnPosTagger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
-
-    fn map_of(pairs: &[(&str, Option<&str>)]) -> HashMap<String, Option<String>> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), v.map(str::to_string)))
-            .collect()
-    }
 
     #[test]
     fn test_unicode_suffix_and_shape() {
@@ -633,89 +536,6 @@ mod tests {
         assert_eq!(word_shape("Polish", true), "S");
         assert_eq!(word_shape("polish", false), "l");
         assert_eq!(word_shape("A", true), "S");
-    }
-
-    #[test]
-    fn test_resolve_misaki_rules() {
-        let read_e = map_of(&[
-            ("DEFAULT", Some("ɹˈid")),
-            ("ADJ", Some("ɹˈɛd")),
-            ("VBD", Some("ɹˈɛd")),
-            ("VBN", Some("ɹˈɛd")),
-            ("VBP", Some("ɹˈɛd")),
-        ]);
-        assert_eq!(
-            resolve_en_heteronym("read", &read_e, "VBD", None),
-            Some("ɹˈɛd")
-        );
-        assert_eq!(
-            resolve_en_heteronym("read", &read_e, "VBN", None),
-            Some("ɹˈɛd")
-        );
-        assert_eq!(
-            resolve_en_heteronym("read", &read_e, "JJ", None),
-            Some("ɹˈɛd")
-        );
-        // VBP MUST fall back to DEFAULT (present tense), NOT past tense!
-        assert_eq!(
-            resolve_en_heteronym("read", &read_e, "VBP", None),
-            Some("ɹˈid")
-        );
-        assert_eq!(
-            resolve_en_heteronym("read", &read_e, "VB", None),
-            Some("ɹˈid")
-        );
-
-        let used_e = map_of(&[("DEFAULT", Some("jˈuzd")), ("VBD", Some("jˈust"))]);
-        assert_eq!(
-            resolve_en_heteronym("used", &used_e, "VBD", Some("to")),
-            Some("jˈust")
-        );
-        assert_eq!(
-            resolve_en_heteronym("used", &used_e, "VBD", Some("TO")),
-            Some("jˈust")
-        );
-        assert_eq!(
-            resolve_en_heteronym("used", &used_e, "VBD", Some("a")),
-            Some("jˈuzd")
-        );
-        assert_eq!(
-            resolve_en_heteronym("used", &used_e, "VBD", None),
-            Some("jˈuzd")
-        );
-
-        let polish_e = map_of(&[("ADJ", Some("pˈOlɪʃ")), ("VERB", Some("pˈɑlɪʃ"))]);
-        assert_eq!(
-            resolve_en_heteronym("Polish", &polish_e, "JJ", None),
-            Some("pˈOlɪʃ")
-        );
-        assert_eq!(
-            resolve_en_heteronym("Polish", &polish_e, "NNP", None),
-            Some("pˈOlɪʃ")
-        );
-        assert_eq!(
-            resolve_en_heteronym("Polish", &polish_e, "VB", None),
-            Some("pˈɑlɪʃ")
-        );
-        assert_eq!(
-            resolve_en_heteronym("polish", &polish_e, "NN", None),
-            Some("pˈɑlɪʃ")
-        );
-        assert_eq!(
-            resolve_en_heteronym("polish", &polish_e, "VB", None),
-            Some("pˈɑlɪʃ")
-        );
-
-        let aa_e = map_of(&[("DEFAULT", Some("ˈɑˌɑ")), ("NOUN", None)]);
-        assert_eq!(resolve_en_heteronym("AA", &aa_e, "NNP", None), None);
-        assert_eq!(resolve_en_heteronym("AA", &aa_e, "UH", None), Some("ˈɑˌɑ"));
-
-        let the_e = map_of(&[("CONSONANT", Some("ðə")), ("VOWEL", Some("ði"))]);
-        assert!(!is_resolvable_heteronym(&the_e));
-        assert_eq!(resolve_en_heteronym("the", &the_e, "DT", None), None);
-
-        let have_e = map_of(&[("DEFAULT", Some("hæv")), ("None", Some("hˈæv"))]);
-        assert!(!is_resolvable_heteronym(&have_e));
     }
 
     #[test]

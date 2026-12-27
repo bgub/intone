@@ -1,12 +1,10 @@
 """intone — Fast, zero-ML-dependency multilingual TTS text normalizer & English POS tagger."""
 
 from intone._native import (
-    NORMALIZER_VERSION,
     SUPPORTED_LANGUAGES,
     EnPosTagger,
     StreamChunker,
     chunk,
-    clean_text,
     detect_language,
     is_supported_language,
     normalize,
@@ -20,7 +18,6 @@ __version__ = "0.1.0"
 
 __all__ = [
     "__version__",
-    "NORMALIZER_VERSION",
     "SUPPORTED_LANGUAGES",
     "normalize",
     "chunk",
@@ -29,7 +26,6 @@ __all__ = [
     "EnPosTagger",
     "detect_language",
     "spoken_len",
-    "clean_text",
     "strip_markdown",
     "tokenize_en",
     "is_supported_language",

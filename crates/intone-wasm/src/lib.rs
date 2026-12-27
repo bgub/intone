@@ -63,7 +63,6 @@ const KNOWN_OPTION_KEYS: &[&str] = &[
     "preservePatterns",
     "lexicon",
     "ipaFormat",
-    "knownEnWords",
     "maxChars",
     "minChars",
     "abbreviations",
@@ -86,8 +85,6 @@ struct JsOptions {
     lexicon: Option<HashMap<String, JsLexiconValue>>,
     #[serde(default)]
     ipa_format: Option<String>,
-    #[serde(default)]
-    known_en_words: Option<Vec<String>>,
     #[serde(default)]
     max_chars: Option<usize>,
     #[serde(default)]
@@ -207,9 +204,6 @@ fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
     }
     if let Some(fmt) = cfg.ipa_format {
         opts.ipa_format = fmt.parse::<IpaFormat>().map_err(js_err)?;
-    }
-    if let Some(words) = cfg.known_en_words {
-        opts.known_en_words = Some(words.into_iter().map(|w| w.to_lowercase()).collect());
     }
 
     let mut chunking = ChunkConfig {
@@ -339,12 +333,6 @@ pub fn strip_markdown(text: &str) -> String {
     intone::strip_markdown(text)
 }
 
-/// Clean invisible control characters and normalize Unicode punctuation.
-#[wasm_bindgen(js_name = cleanText)]
-pub fn clean_text(text: &str, lang: Option<String>) -> Result<String, JsValue> {
-    intone::clean_text(text, lang.as_deref().unwrap_or("en")).map_err(js_err)
-}
-
 /// Return the codes of all supported languages.
 #[wasm_bindgen(js_name = supportedLanguages)]
 pub fn supported_languages() -> Vec<String> {
@@ -367,10 +355,4 @@ pub fn tokenize_en(text: &str) -> Vec<String> {
         .into_iter()
         .map(str::to_string)
         .collect()
-}
-
-/// Return the normalizer version string.
-#[wasm_bindgen(js_name = normalizerVersion)]
-pub fn normalizer_version() -> String {
-    intone::NORMALIZER_VERSION.to_string()
 }

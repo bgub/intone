@@ -72,6 +72,5 @@ pub use language::{
     detect as detect_language, is_supported_language, UnsupportedLanguage, SUPPORTED_LANGUAGES,
 };
 pub use markup::{strip_markdown, Entry, IpaFormat, Lexicon, Markdown, TagMode, Tags};
-pub use normalizer::{clean_text, NORMALIZER_VERSION};
 pub use pipeline::{chunk, chunk_with, normalize, IntoOptions, Options};
 pub use stream::StreamChunker;
