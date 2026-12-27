@@ -469,7 +469,7 @@ pub(crate) fn replace_prep_declined_nums(
 }
 
 pub(crate) fn east_slavic_plural<'a>(n: i128, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
-    let a = n.abs() % 100;
+    let a = n.unsigned_abs() % 100;
     if (11..=14).contains(&a) {
         return many;
     }

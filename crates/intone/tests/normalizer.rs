@@ -670,6 +670,30 @@ fn english_date_order_follows_region() {
     assert!(!normalize("open 24/7", "en").contains("July"));
 }
 
+/// Each of these sliced a string in the middle of a multi-byte character and panicked.
+#[test]
+fn multibyte_text_next_to_ascii_does_not_panic() {
+    // Looking for "st"/"nd"/"rd"/"th" after a day number.
+    assert_eq!(normalize("Sep 7zł", "en"), "Sep 7zł");
+    assert_eq!(normalize("Dec 20P漢", "en"), "Dec 20P漢");
+
+    // Case-insensitive `[A-Za-z]` also matches `ſ` (long s) and `K` (Kelvin sign).
+    for lang in intone::SUPPORTED_LANGUAGES {
+        for text in ["https://ſ1A.com", "ſ1a.pdf", "www.\u{212A}1A.com/ſ2B"] {
+            normalize(text, lang);
+        }
+    }
+}
+
+#[test]
+fn i128_min_does_not_overflow() {
+    for lang in intone::SUPPORTED_LANGUAGES {
+        for unit in ["", " %", " kr", " mg", " h", " Kč", " zł"] {
+            normalize(&format!("{}{unit}", i128::MIN), lang);
+        }
+    }
+}
+
 #[test]
 fn czech_zero_in_oblique_cases_does_not_overflow() {
     assert_eq!(normalize("x = 0", "cs"), "x se rovná nule");

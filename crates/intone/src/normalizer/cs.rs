@@ -441,7 +441,7 @@ pub fn cs_decimal_to_words(num_s: &str) -> String {
 
 /// Czech plural selection for integer `n`: (1, 2..=4, 0 or 5+)
 fn cs_plural<'a>(n: i128, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
-    let a = n.abs();
+    let a = n.unsigned_abs();
     if a == 1 {
         one
     } else if (2..=4).contains(&a) {

@@ -121,7 +121,7 @@ const PL_HUNDREDS: [&str; 10] = [
 ];
 
 fn pl_plural<'a>(n: i128, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
-    let a = n.abs();
+    let a = n.unsigned_abs();
     if a == 1 {
         return one;
     }

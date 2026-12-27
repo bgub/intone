@@ -298,7 +298,7 @@ fn speak_identifier_token(tok: &str, cfg: &HardTextLang, is_tld_or_ext: bool) ->
     let has_dig = tok.bytes().any(|b| b.is_ascii_digit());
     let has_alpha = tok.bytes().any(|b| b.is_ascii_alphabetic());
     if has_dig && has_alpha {
-        let has_upper_mid = tok[1..].bytes().any(|b| b.is_ascii_uppercase());
+        let has_upper_mid = tok.bytes().skip(1).any(|b| b.is_ascii_uppercase());
         if has_upper_mid {
             // Shortlink / random token like `3kTx9Q` -> read character-by-character
             return cfg.speak_code_segment(tok);

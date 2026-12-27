@@ -587,8 +587,9 @@ fn followed_by_day_or_year(rest: &str) -> bool {
         let valid_ord = after.is_empty()
             || !after.as_bytes()[0].is_ascii_alphanumeric()
             || ["st", "nd", "rd", "th"].iter().any(|suf| {
-                after.len() >= 2
-                    && after[..2].eq_ignore_ascii_case(suf)
+                after
+                    .get(..2)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(suf))
                     && !after
                         .as_bytes()
                         .get(2)
@@ -1712,7 +1713,7 @@ where
                 let pos = int_part.starts_with('+');
                 let clean = int_part.replace(',', "");
                 let n: i128 = clean.parse().unwrap_or(0);
-                if n.abs() >= 1_000_000_000_000_000 {
+                if n.unsigned_abs() >= 1_000_000_000_000_000 {
                     return en_digits_to_words(int_part);
                 }
                 let words = en_int_to_words(n, neg_word);
