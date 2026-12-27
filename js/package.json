@@ -7,7 +7,7 @@
   "author": "Ben Gubler",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bgub/intone.git",
+    "url": "git+https://github.com/bgub/intone.git",
     "directory": "js"
   },
   "keywords": [
