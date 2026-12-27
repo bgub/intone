@@ -175,6 +175,8 @@ export interface PosToken {
 export interface NormalizeOptions {
   /** Language code, regional tag ("en-GB"), or "auto". Default: "en" (US conventions). */
   lang?: string;
+  /** Expand numbers, dates, currencies, units, URLs, and abbreviations into spoken words. Default: true. Set false for LLM-based TTS engines (Gemini, ElevenLabs v3). */
+  expand?: boolean;
   markdown?: MarkdownMode;
   /** Unset kinds keep their defaults: ssml and bracketed are preserved, the rest is plain text. */
   tags?: Partial<Record<TagKind, TagMode>>;

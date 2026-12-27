@@ -74,6 +74,7 @@ fn parse_lexicon(dict: &Bound<'_, PyDict>) -> PyResult<Lexicon> {
 #[allow(clippy::too_many_arguments)]
 fn build_options(
     lang: &str,
+    expand: bool,
     markdown: &str,
     tags: Option<HashMap<String, String>>,
     preserve_patterns: Option<Vec<String>>,
@@ -83,6 +84,7 @@ fn build_options(
 ) -> PyResult<Options> {
     let mut opts = Options {
         lang: lang.to_string(),
+        expand,
         markdown: markdown.parse::<Markdown>().map_err(PyValueError::new_err)?,
         ipa_format: ipa_format.parse::<IpaFormat>().map_err(PyValueError::new_err)?,
         ..Options::default()
@@ -156,6 +158,7 @@ fn tag_text_owned(tagger: &CorePosTagger, text: &str) -> Vec<(String, String)> {
     text,
     lang = "en",
     *,
+    expand = true,
     markdown = "keep",
     tags = None,
     preserve_patterns = None,
@@ -168,6 +171,7 @@ fn normalize(
     py: Python<'_>,
     text: &str,
     lang: &str,
+    expand: bool,
     markdown: &str,
     tags: Option<HashMap<String, String>>,
     preserve_patterns: Option<Vec<String>>,
@@ -177,6 +181,7 @@ fn normalize(
 ) -> PyResult<String> {
     let opts = build_options(
         lang,
+        expand,
         markdown,
         tags,
         preserve_patterns,
@@ -196,6 +201,7 @@ fn normalize(
     min_chars = None,
     abbreviations = None,
     lang = "en",
+    expand = true,
     markdown = "keep",
     tags = None,
     preserve_patterns = None,
@@ -211,6 +217,7 @@ fn chunk<'py>(
     min_chars: Option<MinChars>,
     abbreviations: Option<Vec<String>>,
     lang: &str,
+    expand: bool,
     markdown: &str,
     tags: Option<HashMap<String, String>>,
     preserve_patterns: Option<Vec<String>>,
@@ -220,6 +227,7 @@ fn chunk<'py>(
 ) -> PyResult<Bound<'py, PyList>> {
     let opts = build_options(
         lang,
+        expand,
         markdown,
         tags,
         preserve_patterns,
@@ -249,6 +257,7 @@ impl PyStreamChunker {
         max_chars = 280,
         min_chars = None,
         abbreviations = None,
+        expand = true,
         markdown = "keep",
         tags = None,
         preserve_patterns = None,
@@ -262,6 +271,7 @@ impl PyStreamChunker {
         max_chars: usize,
         min_chars: Option<MinChars>,
         abbreviations: Option<Vec<String>>,
+        expand: bool,
         markdown: &str,
         tags: Option<HashMap<String, String>>,
         preserve_patterns: Option<Vec<String>>,
@@ -271,6 +281,7 @@ impl PyStreamChunker {
     ) -> PyResult<Self> {
         let opts = build_options(
             lang,
+            expand,
             markdown,
             tags,
             preserve_patterns,

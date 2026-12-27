@@ -57,6 +57,7 @@ enum MinChars {
 
 const KNOWN_OPTION_KEYS: &[&str] = &[
     "lang",
+    "expand",
     "markdown",
     "tags",
     "preservePatterns",
@@ -73,6 +74,8 @@ const KNOWN_OPTION_KEYS: &[&str] = &[
 struct JsOptions {
     #[serde(default)]
     lang: Option<String>,
+    #[serde(default)]
+    expand: Option<bool>,
     #[serde(default)]
     markdown: Option<String>,
     #[serde(default)]
@@ -129,6 +132,9 @@ fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
         .map_err(|e| js_err(format!("Invalid intone options: {e}")))?;
 
     let mut opts = Options::new(cfg.lang.unwrap_or_else(|| "en".to_string()));
+    if let Some(expand) = cfg.expand {
+        opts.expand = expand;
+    }
     if let Some(md) = cfg.markdown {
         opts.markdown = md.parse::<Markdown>().map_err(js_err)?;
     }

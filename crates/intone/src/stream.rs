@@ -99,7 +99,8 @@ impl StreamChunker {
             let Some((cut_byte, brk)) = self.find_safe_cut(min_target, self.emitted == 0) else {
                 break;
             };
-            if self.locale().is_none()
+            if self.opts.expand
+                && self.locale().is_none()
                 && self.emitted == 0
                 && spoken_len(&self.buf) < MAX_DETECTION_WAIT
             {

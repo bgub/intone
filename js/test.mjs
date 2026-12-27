@@ -212,6 +212,38 @@ test("languages, date order, default tags, and packing", () => {
     chunk("One. Two. Three. Four. Five. Six.", { maxChars: 18, minChars: 18 }).map((c) => c.text),
     ["One. Two. Three.", "Four. Five. Six."],
   );
+
+  // expand: false skips rule-based number/date expansion while keeping Markdown, tags, lexicon & chunking
+  const llmOpts = {
+    lang: "auto",
+    expand: false,
+    markdown: "strip",
+    tags: { ssml: "strip", parenthesized: "strip" },
+    lexicon: { kubectl: "kube control" },
+  };
+  assert.equal(
+    normalize(
+      'Run **kubectl** at 123 Oak Dr. for $12.50 <break time="500ms"/> (sighs)!',
+      llmOpts,
+    ),
+    "Run kube control at 123 Oak Dr. for $12.50!",
+  );
+  assert.deepEqual(
+    chunk("Dr. Chen paid $12.50.\n\nSee **kubectl**.", { ...llmOpts, maxChars: 80 }).map(
+      (c) => c.text,
+    ),
+    ["Dr. Chen paid $12.50.", "See kube control."],
+  );
+  const llmStream = new StreamChunker({ ...llmOpts, minChars: 0 });
+  assert.deepEqual(
+    llmStream.push("OK. Next is $5.").map((c) => c.text),
+    ["OK."],
+  );
+  assert.deepEqual(
+    llmStream.flush().map((c) => c.text),
+    ["Next is $5."],
+  );
+  llmStream.free();
 });
 
 test("invalid options reject cleanly", () => {

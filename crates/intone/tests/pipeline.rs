@@ -481,3 +481,56 @@ fn auto_stream_waits_for_a_clear_language() {
     assert!((5..20).contains(&first), "{first}");
     assert_eq!(digits[first][0], "one two three.");
 }
+
+#[test]
+fn expand_false_skips_rule_expansion_but_keeps_pipeline() {
+    let opts = Options {
+        lang: "auto".into(),
+        expand: false,
+        markdown: Markdown::Strip,
+        tags: Tags {
+            ssml: TagMode::Strip,
+            parenthesized: TagMode::Strip,
+            ..Default::default()
+        },
+        lexicon: Lexicon::from([("kubectl", Entry::respell("kube control"))]),
+        ..Default::default()
+    };
+
+    // Keeps numbers, dates, currencies, and abbreviations untouched while still cleaning emojis,
+    // stripping Markdown & tags, and applying custom lexicon overrides.
+    assert_eq!(
+        normalize(
+            r#"Run **kubectl** 👍 at 123 Oak Dr. on 04/05/2026 for $12.50 <break time="500ms"/> (sighs)!"#,
+            &opts,
+        )
+        .unwrap(),
+        "Run kube control at 123 Oak Dr. on 04/05/2026 for $12.50!"
+    );
+
+    // Chunking still protects abbreviations & paragraphs without rewriting numbers.
+    let chunks = chunk(
+        "Dr. Chen paid $12.50 on 04/05/2026.\n\nSee **kubectl** docs.",
+        80,
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(
+        texts(&chunks),
+        ["Dr. Chen paid $12.50 on 04/05/2026.", "See kube control docs."]
+    );
+
+    // Streaming with lang="auto" + expand=false does NOT wait 80 chars for language detection.
+    let mut stream = StreamChunker::new(
+        ChunkConfig {
+            min_chars: Some(vec![0]),
+            ..Default::default()
+        },
+        &opts,
+    )
+    .unwrap();
+    let first = stream.push("OK. Next is $5.");
+    assert_eq!(texts(&first), ["OK."]);
+    let rest = stream.flush();
+    assert_eq!(texts(&rest), ["Next is $5."]);
+}

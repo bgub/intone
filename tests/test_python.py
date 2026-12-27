@@ -195,3 +195,26 @@ def test_min_chars_accepts_number_or_ramp():
     assert len(texts(None)) == 6
     assert texts(18) == ["One. Two. Three.", "Four. Five. Six."]
     assert texts([1, 10]) == ["One.", "Two. Three.", "Four. Five.", "Six."]
+
+
+def test_expand_false_keeps_numbers_and_dates_for_llm_tts():
+    opts = dict(
+        lang="auto",
+        expand=False,
+        markdown="strip",
+        tags={"ssml": "strip", "parenthesized": "strip"},
+        lexicon={"kubectl": "kube control"},
+    )
+    assert (
+        intone.normalize(
+            'Run **kubectl** at 123 Oak Dr. for $12.50 <break time="500ms"/> (sighs)!',
+            **opts,
+        )
+        == "Run kube control at 123 Oak Dr. for $12.50!"
+    )
+    chunks = intone.chunk("Dr. Chen paid $12.50.\n\nSee **kubectl**.", max_chars=80, **opts)
+    assert [c["text"] for c in chunks] == ["Dr. Chen paid $12.50.", "See kube control."]
+
+    stream = intone.StreamChunker(min_chars=0, **opts)
+    assert [c["text"] for c in stream.push("OK. Next is $5.")] == ["OK."]
+    assert [c["text"] for c in stream.flush()] == ["Next is $5."]

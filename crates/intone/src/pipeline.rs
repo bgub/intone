@@ -18,6 +18,11 @@ pub struct Options {
     /// Language code or regional tag (`"de"`, `"en-GB"`), or `"auto"` to detect it. Case doesn't
     /// matter. Plain `"en"` follows US conventions, such as month-first dates.
     pub lang: String,
+    /// Expand numbers, dates, currencies, units, URLs, and abbreviations into spoken words
+    /// (default: `true`). Set to `false` for LLM-based TTS engines (e.g. Gemini, ElevenLabs v3)
+    /// to still run Unicode cleanup, Markdown stripping, tag handling, lexicon overrides, and
+    /// chunking without rule-based text expansion.
+    pub expand: bool,
     /// Whether to strip Markdown syntax before normalization ([`Markdown::Strip`] for LLM output).
     pub markdown: Markdown,
     /// What to do with SSML, `[laughs]`, `<sigh>`, and `(sighs)` style tags.
@@ -36,6 +41,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             lang: "en".to_string(),
+            expand: true,
             markdown: Markdown::Keep,
             tags: Tags::default(),
             preserve_patterns: Vec::new(),
@@ -108,12 +114,16 @@ fn normalize_paragraph(text: &str, locale: Locale, opts: &Options) -> String {
     }
     s = stash.stash_lexicon(s, &opts.lexicon);
 
-    let is_known = |w: &str| {
-        opts.known_en_words
-            .as_ref()
-            .is_some_and(|set| set.contains(w))
+    let norm = if opts.expand {
+        let is_known = |w: &str| {
+            opts.known_en_words
+                .as_ref()
+                .is_some_and(|set| set.contains(w))
+        };
+        normalize_core(&s, locale, &is_known)
+    } else {
+        s
     };
-    let norm = normalize_core(&s, locale, &is_known);
     if norm.is_empty() {
         return norm;
     }
