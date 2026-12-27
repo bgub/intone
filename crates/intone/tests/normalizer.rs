@@ -765,3 +765,21 @@ fn spanish_issue6_edge_cases() {
         "Empieza con ISO cien, apertura efe ocho y velocidad de uno sobre doscientos cincuenta segundos para Luna llena."
     );
 }
+
+/// The byte-level fast paths must not skip rules that need no digits or common ASCII symbols.
+#[test]
+fn fast_paths_keep_rare_rules() {
+    assert_eq!(normalize("24× faster", "en"), "twenty-four times faster");
+    assert_eq!(normalize("24× schneller", "de"), "vierundzwanzig mal schneller");
+    assert_eq!(normalize("Ticket #ZH", "en"), "Ticket number Z H");
+    assert_eq!(normalize("Speed in mph", "en"), "Speed in miles per hour");
+}
+
+#[test]
+fn strip_markdown_keeps_plain_indentation() {
+    use intone::strip_markdown;
+    assert_eq!(strip_markdown("  --mode q8"), "  --mode q8");
+    assert_eq!(strip_markdown("  - item"), "item");
+    assert_eq!(strip_markdown("> - **quoted** item"), "quoted item");
+    assert_eq!(strip_markdown("## A ` padded ` title"), "A  padded  title");
+}

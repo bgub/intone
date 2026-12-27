@@ -1,8 +1,5 @@
 //! Multilingual abbreviation-, quote-, conjunction-, and markup-aware sentence and clause chunking for TTS.
 
-use regex::Regex;
-use std::sync::OnceLock;
-
 /// Pause / boundary strength after an emitted [`Chunk`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakKind {
@@ -170,45 +167,53 @@ pub(crate) fn trailing_break(s: &str, default: BreakKind) -> BreakKind {
     }
 }
 
-fn non_term_abbrev_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?:^|[\s(\["“‘«])(?:Mr|Mrs|Ms|Dr|Prof|Sr|St|Mt|vs|No|Fig|Vol|Ch|Sec|pp|p|e\.g|i\.e|Jan|Feb|Mar|Apr|Aug|Sept|Sep|Oct|Nov|Dec|z\.B|d\.h|u\.a|bzw|ca|Nr|Str|Mio|Mrd|Hr|Fr|M|Mme|Mlle|Ste|av|bd|env|ex|cf|Sra|Srta|Dra|Ud|Uds|pág|núm|Av|Sig|Dott|Ing|Avv|např|tj|tzv|č|ul|mgr|inż|np|tzn|dhr|mevr|bijv|o\.a|blz|kr|t\.ex|bl\.a|г|гг|ул|д|кв|т\.е|млн|млрд|тыс|грн|руб|см|им|[A-Z])\.$"#,
-        )
-        .unwrap()
-    })
-}
-
-fn closable_abbrev_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"(?:^|[\s(\["“‘«])(?:etc|Inc|Ltd|Co|Jr|U\.S|U\.K|ecc|atd|itp|itd|osv|т\.д|т\.п|a\.m|p\.m)\.$"#,
-        )
-        .unwrap()
-    })
-}
-
-fn matches_extra_abbrev(span: &str, extra_abbrevs: &[String]) -> bool {
-    if extra_abbrevs.is_empty() {
-        return false;
-    }
+#[inline]
+fn last_token_before_dot(span: &str) -> &str {
     let Some(body) = span.strip_suffix('.') else {
-        return false;
+        return "";
     };
-    let last_tok = body
-        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '‘' | '«'))
+    body.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '‘' | '«'))
         .next()
-        .unwrap_or("");
-    if last_tok.is_empty() {
+        .unwrap_or("")
+}
+
+#[inline]
+fn is_non_term_abbrev(tok: &str) -> bool {
+    if tok.len() == 1 && tok.as_bytes()[0].is_ascii_uppercase() {
+        return true;
+    }
+    matches!(
+        tok,
+        "Mr" | "Mrs" | "Ms" | "Dr" | "Prof" | "Sr" | "St" | "Mt" | "vs" | "No" | "Fig" | "Vol"
+            | "Ch" | "Sec" | "pp" | "p" | "e.g" | "i.e" | "Jan" | "Feb" | "Mar" | "Apr" | "Aug"
+            | "Sept" | "Sep" | "Oct" | "Nov" | "Dec" | "z.B" | "d.h" | "u.a" | "bzw" | "ca"
+            | "Nr" | "Str" | "Mio" | "Mrd" | "Hr" | "Fr" | "M" | "Mme" | "Mlle" | "Ste" | "av"
+            | "bd" | "env" | "ex" | "cf" | "Sra" | "Srta" | "Dra" | "Ud" | "Uds" | "pág"
+            | "núm" | "Av" | "Sig" | "Dott" | "Ing" | "Avv" | "např" | "tj" | "tzv" | "č"
+            | "ul" | "mgr" | "inż" | "np" | "tzn" | "dhr" | "mevr" | "bijv" | "o.a" | "blz"
+            | "kr" | "t.ex" | "bl.a" | "г" | "гг" | "ул" | "д" | "кв" | "т.е" | "млн" | "млрд"
+            | "тыс" | "грн" | "руб" | "см" | "им"
+    )
+}
+
+#[inline]
+fn is_closable_abbrev(tok: &str) -> bool {
+    matches!(
+        tok,
+        "etc" | "Inc" | "Ltd" | "Co" | "Jr" | "U.S" | "U.K" | "ecc" | "atd" | "itp" | "itd"
+            | "osv" | "т.д" | "т.п" | "a.m" | "p.m"
+    )
+}
+
+fn matches_extra_abbrev(tok: &str, extra_abbrevs: &[String]) -> bool {
+    if tok.is_empty() || extra_abbrevs.is_empty() {
         return false;
     }
     extra_abbrevs.iter().any(|raw| {
         let abbrev = raw.trim().trim_end_matches('.');
         !abbrev.is_empty()
-            && (last_tok.eq_ignore_ascii_case(abbrev)
-                || (!abbrev.is_ascii() && last_tok.to_lowercase() == abbrev.to_lowercase()))
+            && (tok.eq_ignore_ascii_case(abbrev)
+                || (!abbrev.is_ascii() && tok.to_lowercase() == abbrev.to_lowercase()))
     })
 }
 
@@ -254,10 +259,10 @@ pub(crate) fn sentence_cut_pos(
         return None;
     }
     if c == '.' {
-        let span = &text[span_start..end];
-        if non_term_abbrev_re().is_match(span)
-            || matches_extra_abbrev(span, extra_abbrevs)
-            || (next_is_lower && closable_abbrev_re().is_match(span))
+        let tok = last_token_before_dot(&text[span_start..end]);
+        if is_non_term_abbrev(tok)
+            || matches_extra_abbrev(tok, extra_abbrevs)
+            || (next_is_lower && is_closable_abbrev(tok))
         {
             return None;
         }

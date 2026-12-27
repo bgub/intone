@@ -94,9 +94,59 @@ fn ascii_decimal(c: char) -> char {
     char::from_digit((c as u32 - first) % 10, 10).unwrap()
 }
 
+/// True if every character is ASCII or an internal PUA sentinel (`\u{E000}..=\u{E01F}`),
+/// which is already NFC and contains no emojis, curly quotes, or Unicode Format characters.
+#[inline]
+fn is_ascii_or_pua_sentinel(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] < 0x80 {
+            i += 1;
+        } else if i + 2 < b.len() && b[i] == 0xEE && b[i + 1] == 0x80 && (0x80..=0x9F).contains(&b[i + 2]) {
+            i += 3;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// Strip emojis/control/format characters (preserving ZWNJ/ZWJ for scripts that need them),
 /// normalize curly apostrophes for Latin scripts, collapse whitespace, and NFC-normalize.
 pub fn clean_text(text: &str, language: &str) -> String {
+    // Fast path: ASCII (+ internal PUA sentinels) is already NFC and contains no emojis,
+    // curly quotes, or Unicode Format characters.
+    if is_ascii_or_pua_sentinel(text) {
+        let mut out = String::with_capacity(text.len());
+        let mut in_ws = true;
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b < 0x80 {
+                if b.is_ascii_whitespace() {
+                    if !in_ws {
+                        out.push(' ');
+                        in_ws = true;
+                    }
+                } else if b >= 0x20 && b != 0x7F {
+                    out.push(b as char);
+                    in_ws = false;
+                }
+                i += 1;
+            } else {
+                out.push_str(&text[i..i + 3]);
+                in_ws = false;
+                i += 3;
+            }
+        }
+        if out.ends_with(' ') {
+            out.pop();
+        }
+        return out;
+    }
+
     let keep_joiners = matches!(language, "fa" | "ur" | "ar" | "hi" | "bn" | "th");
     let latin_apos = matches!(
         language,

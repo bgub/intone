@@ -8,38 +8,54 @@ use std::sync::OnceLock;
 // Boundary & string helpers
 // ============================================================================
 
+#[inline]
+pub(crate) fn has_ascii_digit(s: &str) -> bool {
+    s.bytes().any(|b| b.is_ascii_digit())
+}
+
 pub(crate) fn replace_bounded<F, B>(re: &Regex, text: &str, check: B, mut repl: F) -> String
 where
     B: Fn(&str, usize, usize) -> bool,
     F: FnMut(&Captures) -> String,
 {
-    let mut out = String::with_capacity(text.len());
+    let Some(first_m) = re.find(text) else {
+        return text.to_string();
+    };
+    let mut out: Option<String> = None;
     let mut last = 0usize;
-    let mut search_from = 0usize;
-    while search_from <= text.len() {
-        let Some(caps) = re.captures_at(text, search_from) else {
-            break;
-        };
-        let m = caps.get(0).unwrap();
-        if check(text, m.start(), m.end()) {
-            out.push_str(&text[last..m.start()]);
-            out.push_str(&repl(&caps));
+    let mut next_match = Some(first_m);
+    while let Some(m) = next_match {
+        let search_from = if check(text, m.start(), m.end()) {
+            let caps = re.captures_at(text, m.start()).unwrap();
+            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            buf.push_str(&text[last..m.start()]);
+            buf.push_str(&repl(&caps));
             last = m.end();
-            search_from = if m.end() > m.start() {
+            if m.end() > m.start() {
                 m.end()
             } else if m.end() < text.len() {
                 m.end() + text[m.end()..].chars().next().unwrap().len_utf8()
             } else {
                 break;
-            };
+            }
         } else if m.start() < text.len() {
-            search_from = m.start() + text[m.start()..].chars().next().unwrap().len_utf8();
+            m.start() + text[m.start()..].chars().next().unwrap().len_utf8()
         } else {
             break;
-        }
+        };
+        next_match = if search_from <= text.len() {
+            re.find_at(text, search_from)
+        } else {
+            None
+        };
     }
-    out.push_str(&text[last..]);
-    out
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&text[last..]);
+            buf
+        }
+        None => text.to_string(),
+    }
 }
 
 pub(crate) fn prev_char(s: &str, idx: usize) -> Option<char> {
@@ -708,6 +724,9 @@ pub(crate) fn replace_percent(
     sep: &str,
     pct_word: &str,
 ) -> String {
+    if !text.contains('%') || !has_ascii_digit(text) {
+        return text.to_string();
+    }
     re_pct
         .replace_all(text, |c: &Captures| format!("{}{sep}{pct_word}", dec_fn(&c[1])))
         .into_owned()
@@ -724,6 +743,9 @@ pub(crate) fn replace_prefix_currency<F>(
 where
     F: for<'a> FnMut(&'a str) -> &'a str,
 {
+    if !has_ascii_digit(text) {
+        return text.to_string();
+    }
     replace_bounded(
         re_cur,
         text,
@@ -751,6 +773,9 @@ pub(crate) fn replace_units<F>(
 where
     F: for<'a> FnMut(&'a str) -> &'a str,
 {
+    if !has_ascii_digit(text) {
+        return text.to_string();
+    }
     replace_bounded(
         re_unit,
         text,
@@ -773,6 +798,9 @@ pub(crate) fn replace_standalone_nums(
     unicode_alnum: bool,
     dec_fn: fn(&str) -> String,
 ) -> String {
+    if !has_ascii_digit(text) {
+        return text.to_string();
+    }
     let is_adj = |c: char| {
         if unicode_alnum {
             is_latin_alnum_or_slash(c)
@@ -837,12 +865,14 @@ pub(crate) fn normalize_superscript_powers<F>(text: &str, mut fmt_pow: F) -> Str
 where
     F: FnMut(&str, bool, i128) -> String,
 {
-    if !text.chars().any(|c| {
-        matches!(
-            c,
-            '\u{2070}' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}' | '\u{2074}'..='\u{207B}'
-        )
-    }) {
+    if text.is_ascii()
+        || !text.chars().any(|c| {
+            matches!(
+                c,
+                '\u{2070}' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}' | '\u{2074}'..='\u{207B}'
+            )
+        })
+    {
         return text.to_string();
     }
     static RE_SUP: OnceLock<Regex> = OnceLock::new();

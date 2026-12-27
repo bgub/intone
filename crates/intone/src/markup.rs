@@ -3,8 +3,8 @@
 
 use crate::normalizer::common::collapse_ws;
 use regex::{Captures, Regex};
+use std::borrow::Cow;
 use std::str::FromStr;
-use std::sync::OnceLock;
 
 /// How Markdown syntax is handled before text normalization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -309,6 +309,7 @@ impl<S: Into<String>, const N: usize> From<[(S, Entry); N]> for Lexicon {
     }
 }
 
+#[inline]
 fn is_inline_ipa_target(target: &str) -> bool {
     target.starts_with('/')
         && target.ends_with('/')
@@ -316,85 +317,346 @@ fn is_inline_ipa_target(target: &str) -> bool {
         && !target[1..target.len() - 1].contains(['/', '\n'])
 }
 
-/// Strip Markdown formatting into clean prose suitable for TTS normalization,
-/// while preserving inline Kokoro/Misaki/Pokka IPA spans (`[word](/ipa/)`).
-pub fn strip_markdown(text: &str) -> String {
-    static RE_FENCE: OnceLock<Regex> = OnceLock::new();
-    static RE_IMAGE: OnceLock<Regex> = OnceLock::new();
-    static RE_LINK: OnceLock<Regex> = OnceLock::new();
-    static RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
-
-    let re_fence = RE_FENCE.get_or_init(|| Regex::new(r"(?s)```[^\n]*\n.*?```").unwrap());
-    let re_image = RE_IMAGE.get_or_init(|| Regex::new(r"!\[([^\]]*)\]\([^)]+\)").unwrap());
-    let re_link = RE_LINK.get_or_init(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap());
-    let rules = RULES.get_or_init(|| {
-        [
-            (r"`([^`\n]+)`", "$1"),
-            (r"(?m)^\s*(?:[-*_]\s*){3,}$", ""),
-            (r"(?m)^\s{0,3}#{1,6}\s+", ""),
-            (r"(?m)^\s{0,3}>\s?", ""),
-            (r"(?m)^\s*[-*+•]\s+", ""),
-            (r"\*\*([^\s*](?:[^*]*[^\s*])?)\*\*", "$1"),
-            (r"__([^\s_](?:[^_]*[^\s_])?)__", "$1"),
-            (r"~~([^\s~](?:[^~]*[^\s~])?)~~", "$1"),
-            (r"\*([^\s*](?:[^*\n]*[^\s*])?)\*", "$1"),
-            (r"(^|\W)_([^\s_](?:[^_\n]*[^\s_])?)_(\W|$)", "$1$2$3"),
-        ]
-        .into_iter()
-        .map(|(pat, rep)| (Regex::new(pat).unwrap(), rep))
-        .collect()
-    });
-
-    let mut out = re_fence.replace_all(text, " ");
-    if let std::borrow::Cow::Owned(next) = re_image.replace_all(&out, "$1") {
-        out = std::borrow::Cow::Owned(next);
+fn strip_code_fences(text: &str) -> Cow<'_, str> {
+    if !text.contains("```") {
+        return Cow::Borrowed(text);
     }
-    if out.contains("](") {
-        let next = re_link
-            .replace_all(&out, |c: &Captures| {
-                if is_inline_ipa_target(&c[2]) {
-                    c[0].to_string()
-                } else {
-                    c[1].to_string()
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"```") {
+            if let Some(nl_rel) = text[i + 3..].find('\n') {
+                let body_start = i + 3 + nl_rel + 1;
+                if let Some(close_rel) = text[body_start..].find("```") {
+                    out.push(' ');
+                    i = body_start + close_rel + 3;
+                    continue;
                 }
-            })
-            .into_owned();
-        out = std::borrow::Cow::Owned(next);
-    }
-    for (re, rep) in rules {
-        if let std::borrow::Cow::Owned(next) = re.replace_all(&out, *rep) {
-            out = std::borrow::Cow::Owned(next);
+            }
         }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out.into_owned()
+    Cow::Owned(out)
 }
 
-pub(crate) fn preset_regex(preset: TagPreset) -> &'static Regex {
+fn strip_links_and_images(text: &str) -> Cow<'_, str> {
+    if !text.contains("](") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        let is_img = bytes[i] == b'!' && i + 1 < n && bytes[i + 1] == b'[';
+        let is_link = bytes[i] == b'[';
+        if is_img || is_link {
+            let open = if is_img { i + 1 } else { i };
+            if let Some(rb_rel) = text[open + 1..].find(']') {
+                let rb = open + 1 + rb_rel;
+                if rb + 1 < n && bytes[rb + 1] == b'(' {
+                    if let Some(rp_rel) = text[rb + 2..].find(')') {
+                        let rp = rb + 2 + rp_rel;
+                        let label = &text[open + 1..rb];
+                        let target = &text[rb + 2..rp];
+                        if !is_img && !label.is_empty() && is_inline_ipa_target(target) {
+                            out.push_str(&text[i..=rp]);
+                        } else {
+                            out.push_str(label);
+                        }
+                        i = rp + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Cow::Owned(out)
+}
+
+fn is_hr_line(line: &str) -> bool {
+    let mut count = 0usize;
+    for b in line.bytes() {
+        match b {
+            b'-' | b'*' | b'_' => count += 1,
+            b' ' | b'\t' => {}
+            _ => return false,
+        }
+    }
+    count >= 3
+}
+
+fn strip_line_prefixes(text: &str) -> Cow<'_, str> {
+    let first_non_ws = text.trim_start_matches([' ', '\t']).as_bytes().first().copied();
+    let needs_scan = text.contains('\n')
+        || matches!(
+            first_non_ws,
+            Some(b'#' | b'>' | b'-' | b'*' | b'+' | b'_' | 0xE2)
+        );
+    if !needs_scan {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for (li, line) in text.split('\n').enumerate() {
+        if li > 0 {
+            out.push('\n');
+        }
+        if is_hr_line(line) {
+            continue;
+        }
+        // Indentation is only dropped together with a marker, so plain indented text is untouched.
+        let ws = char::is_whitespace;
+        let mut rest = line;
+        // ATX headings (`#` .. `######`)
+        let body = rest.trim_start_matches(ws);
+        if rest.len() - body.len() <= 3 {
+            let after = body.trim_start_matches('#');
+            if (1..=6).contains(&(body.len() - after.len())) && after.starts_with(ws) {
+                rest = after.trim_start_matches(ws);
+            }
+        }
+        // Blockquotes (`> `)
+        let body = rest.trim_start_matches(ws);
+        if rest.len() - body.len() <= 3 {
+            if let Some(after) = body.strip_prefix('>') {
+                rest = after.strip_prefix(ws).unwrap_or(after);
+            }
+        }
+        // Unordered list bullets (`- `, `* `, `+ `, `• `)
+        if let Some(after) = rest.trim_start_matches(ws).strip_prefix(['-', '*', '+', '•']) {
+            if after.starts_with(ws) {
+                rest = after.trim_start_matches(ws);
+            }
+        }
+        out.push_str(rest);
+    }
+    Cow::Owned(out)
+}
+
+fn strip_delim_pair<'a>(
+    text: &'a str,
+    delim: &str,
+    word_bounded: bool,
+    single_line: bool,
+) -> Cow<'a, str> {
+    if !text.contains(delim) {
+        return Cow::Borrowed(text);
+    }
+    let dlen = delim.len();
+    let dbyte = delim.as_bytes()[0];
+    let is_code = dbyte == b'`';
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if i + dlen <= n && &bytes[i..i + dlen] == delim.as_bytes() {
+            let left_ok = !word_bounded
+                || i == 0
+                || text[..i]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            if left_ok && i + dlen < n {
+                let first_b = bytes[i + dlen];
+                // Code spans may be padded (`` ` x ` ``); emphasis may not.
+                if (is_code || !matches!(first_b, b' ' | b'\t' | b'\n')) && first_b != dbyte {
+                    if let Some(close_rel) = text[i + dlen..].find(delim) {
+                        let close = i + dlen + close_rel;
+                        let inner = &text[i + dlen..close];
+                        let no_nl = !single_line || !inner.contains('\n');
+                        let end_ok = is_code || !matches!(bytes[close - 1], b' ' | b'\t' | b'\n');
+                        let right_ok = !word_bounded
+                            || close + dlen >= n
+                            || text[close + dlen..]
+                                .chars()
+                                .next()
+                                .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                        if no_nl && end_ok && right_ok {
+                            out.push_str(inner);
+                            i = close + dlen;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Cow::Owned(out)
+}
+
+/// Strip Markdown formatting into clean prose suitable for TTS normalization,
+/// while preserving `snake_case` identifiers and inline Kokoro/Misaki/Pokka IPA spans (`[word](/ipa/)`).
+pub fn strip_markdown(text: &str) -> String {
+    if !text.bytes().any(|b| {
+        matches!(
+            b,
+            b'`' | b'[' | b'*' | b'_' | b'~' | b'#' | b'>' | b'-' | b'+' | 0xE2
+        )
+    }) {
+        return text.to_string();
+    }
+    let s = strip_code_fences(text);
+    let s = strip_links_and_images(&s);
+    let s = strip_delim_pair(&s, "`", false, true);
+    let s = strip_line_prefixes(&s);
+    let s = strip_delim_pair(&s, "**", false, false);
+    let s = strip_delim_pair(&s, "__", false, false);
+    let s = strip_delim_pair(&s, "~~", false, false);
+    let s = strip_delim_pair(&s, "*", false, true);
+    strip_delim_pair(&s, "_", true, true).into_owned()
+}
+
+#[inline]
+fn is_ssml_tag_name(name: &str) -> bool {
+    matches!(
+        name,
+        "speak"
+            | "break"
+            | "prosody"
+            | "emphasis"
+            | "phoneme"
+            | "say-as"
+            | "sub"
+            | "p"
+            | "s"
+            | "audio"
+            | "voice"
+            | "lang"
+            | "mark"
+    )
+}
+
+fn match_preset_at(text: &str, pos: usize, preset: TagPreset) -> Option<usize> {
+    let bytes = text.as_bytes();
     match preset {
         TagPreset::Ssml => {
-            static RE: OnceLock<Regex> = OnceLock::new();
-            RE.get_or_init(|| {
-                Regex::new(r"</?(?:speak|break|prosody|emphasis|phoneme|say-as|sub|p|s|audio|voice|lang|mark)(?:\s+[^<>]*)?/?>").unwrap()
-            })
-        }
-        TagPreset::Bracketed => {
-            static RE: OnceLock<Regex> = OnceLock::new();
-            RE.get_or_init(|| {
-                Regex::new(r"\[[A-Za-z][A-Za-z0-9_\- ]{0,40}(?:=[^\[\]]{1,40})?\]").unwrap()
-            })
+            if bytes[pos] != b'<' {
+                return None;
+            }
+            let close = pos + 1 + text[pos + 1..].find('>')?;
+            if text[pos + 1..close].contains('<') {
+                return None;
+            }
+            let mut p = pos + 1;
+            if p < close && bytes[p] == b'/' {
+                p += 1;
+            }
+            let name_start = p;
+            while p < close && (bytes[p].is_ascii_alphabetic() || bytes[p] == b'-') {
+                p += 1;
+            }
+            if !is_ssml_tag_name(&text[name_start..p]) {
+                return None;
+            }
+            if p < close && !matches!(bytes[p], b'/' | b' ' | b'\t' | b'\n' | b'\r') {
+                return None;
+            }
+            Some(close + 1)
         }
         TagPreset::AngleTags => {
-            static RE: OnceLock<Regex> = OnceLock::new();
-            RE.get_or_init(|| {
-                Regex::new(r"</?[A-Za-z][A-Za-z0-9_\-]{0,30}(?:\s+[^<>]{1,60}|=[^<>\s]{1,30})?/?>")
-                    .unwrap()
-            })
+            if bytes[pos] != b'<' {
+                return None;
+            }
+            let close = pos + 1 + text[pos + 1..].find('>')?;
+            if close - pos > 96 || text[pos + 1..close].contains('<') {
+                return None;
+            }
+            let mut p = pos + 1;
+            if p < close && bytes[p] == b'/' {
+                p += 1;
+            }
+            if p >= close || !bytes[p].is_ascii_alphabetic() {
+                return None;
+            }
+            let name_start = p;
+            while p < close
+                && (bytes[p].is_ascii_alphanumeric() || bytes[p] == b'_' || bytes[p] == b'-')
+            {
+                p += 1;
+            }
+            if p - name_start > 31 {
+                return None;
+            }
+            if p < close && !matches!(bytes[p], b'/' | b' ' | b'\t' | b'=') {
+                return None;
+            }
+            Some(close + 1)
+        }
+        TagPreset::Bracketed => {
+            if bytes[pos] != b'[' {
+                return None;
+            }
+            let close = pos + 1 + text[pos + 1..].find(']')?;
+            let inner = &bytes[pos + 1..close];
+            if inner.is_empty() || inner.len() > 82 || !inner[0].is_ascii_alphabetic() {
+                return None;
+            }
+            let mut p = 1usize;
+            while p < inner.len()
+                && p <= 40
+                && (inner[p].is_ascii_alphanumeric()
+                    || matches!(inner[p], b'_' | b'-' | b' '))
+            {
+                p += 1;
+            }
+            if p < inner.len() {
+                if inner[p] != b'=' || inner.len() - (p + 1) == 0 || inner.len() - (p + 1) > 40 {
+                    return None;
+                }
+                if inner[p + 1..].contains(&b'[') {
+                    return None;
+                }
+            }
+            Some(close + 1)
         }
         TagPreset::Parenthesized => {
-            static RE: OnceLock<Regex> = OnceLock::new();
-            RE.get_or_init(|| {
-                Regex::new(r"\((?:pause(?:\s+|=)\d+(?:\.\d+)?(?:ms|s)|[A-Za-z][A-Za-z\-]{1,24}(?:\s+[A-Za-z][A-Za-z\-]{1,24}){0,2})\)").unwrap()
-            })
+            if bytes[pos] != b'(' {
+                return None;
+            }
+            let close = pos + 1 + text[pos + 1..].find(')')?;
+            let inner = &text[pos + 1..close];
+            if inner.len() < 2 || inner.len() > 76 || !inner.as_bytes()[0].is_ascii_alphabetic() {
+                return None;
+            }
+            if let Some(rest) = inner.strip_prefix("pause") {
+                let rest = rest
+                    .strip_prefix('=')
+                    .or_else(|| rest.strip_prefix(' ').map(str::trim_start));
+                if let Some(val) = rest {
+                    let num = val.strip_suffix("ms").or_else(|| val.strip_suffix('s'));
+                    if let Some(num) = num {
+                        if !num.is_empty()
+                            && num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                            && num.bytes().filter(|&b| b == b'.').count() <= 1
+                        {
+                            return Some(close + 1);
+                        }
+                    }
+                }
+            }
+            let mut words = 0usize;
+            for w in inner.split_whitespace() {
+                words += 1;
+                if words > 3
+                    || w.len() < 2
+                    || w.len() > 25
+                    || !w.as_bytes()[0].is_ascii_alphabetic()
+                    || !w.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-')
+                {
+                    return None;
+                }
+            }
+            (words >= 1).then_some(close + 1)
         }
     }
 }
@@ -437,12 +699,82 @@ impl Stash {
         if !text.contains("](/") {
             return text.to_string();
         }
-        static RE: OnceLock<Regex> = OnceLock::new();
-        let re = RE.get_or_init(|| Regex::new(r"\[([^\]]+)\]\((/[^/\n]+/)\)").unwrap());
-        re.replace_all(text, |c: &Captures| {
-            self.push(StashedItem::Literal(c[0].to_string()))
-        })
-        .into_owned()
+        let bytes = text.as_bytes();
+        let n = bytes.len();
+        let mut out = String::with_capacity(n);
+        let mut i = 0usize;
+        while i < n {
+            if bytes[i] == b'[' {
+                if let Some(rb_rel) = text[i + 1..].find(']') {
+                    let rb = i + 1 + rb_rel;
+                    if rb + 2 < n && bytes[rb + 1] == b'(' && bytes[rb + 2] == b'/' {
+                        if let Some(rp_rel) = text[rb + 3..].find(')') {
+                            let rp = rb + 3 + rp_rel;
+                            if rb > i + 1 && is_inline_ipa_target(&text[rb + 2..rp]) {
+                                let sentinel =
+                                    self.push(StashedItem::Literal(text[i..=rp].to_string()));
+                                out.push_str(&sentinel);
+                                i = rp + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
+    }
+
+    pub(crate) fn stash_preset(&mut self, text: &str, preset: TagPreset, mode: TagMode) -> String {
+        let trigger = match preset {
+            TagPreset::Ssml | TagPreset::AngleTags => b'<',
+            TagPreset::Bracketed => b'[',
+            TagPreset::Parenthesized => b'(',
+        };
+        if !text.as_bytes().contains(&trigger) {
+            return text.to_string();
+        }
+        let bytes = text.as_bytes();
+        let n = bytes.len();
+        let mut out = String::with_capacity(n);
+        let mut i = 0usize;
+        while i < n {
+            if bytes[i] == trigger {
+                if let Some(end) = match_preset_at(text, i, preset) {
+                    match mode {
+                        TagMode::Preserve => {
+                            let sentinel =
+                                self.push(StashedItem::Literal(text[i..end].to_string()));
+                            out.push_str(&sentinel);
+                        }
+                        TagMode::Strip => {
+                            let after_ch = text[end..].chars().next();
+                            let prev_ch = out.chars().next_back();
+                            let is_closing_punct = after_ch.is_some_and(|c| {
+                                matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']' | '}')
+                            });
+                            if is_closing_punct {
+                                let trimmed = out.trim_end_matches([' ', '\t']).len();
+                                out.truncate(trimmed);
+                            } else if prev_ch.is_some_and(|c| !c.is_whitespace())
+                                && after_ch.is_some_and(|c| !c.is_whitespace())
+                            {
+                                out.push(' ');
+                            }
+                        }
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        out
     }
 
     pub(crate) fn stash_regex(&mut self, text: &str, re: &Regex, mode: TagMode) -> String {
@@ -487,16 +819,47 @@ impl Stash {
         text
     }
 
-    /// Restore all stashed items into a flat normalized string.
-    pub(crate) fn restore_string(self, mut text: String, ipa_format: &IpaFormat) -> String {
-        for (sentinel, item) in self.items {
-            let replacement = match item {
-                StashedItem::Literal(raw) => raw,
-                StashedItem::Phoneme { text: word, ipa } => ipa_format.format(&word, &ipa),
-            };
-            text = text.replace(&sentinel, &replacement);
+    /// Restore all stashed items into a flat normalized string in a single O(N) pass.
+    pub(crate) fn restore_string(self, text: String, ipa_format: &IpaFormat) -> String {
+        if self.items.is_empty() || !text.contains('\u{E000}') {
+            return collapse_ws(&text);
         }
-        collapse_ws(&text)
+        let mut out = String::with_capacity(text.len() + self.items.len() * 16);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\u{E000}' {
+                let mut nibs = [0u32; 4];
+                let mut ok = true;
+                for slot in &mut nibs {
+                    match chars.peek().copied() {
+                        Some(nc) if ('\u{E010}'..='\u{E01F}').contains(&nc) => {
+                            *slot = (nc as u32) - 0xE010;
+                            chars.next();
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok && chars.peek() == Some(&'\u{E001}') {
+                    chars.next();
+                    let idx =
+                        ((nibs[0] << 12) | (nibs[1] << 8) | (nibs[2] << 4) | nibs[3]) as usize;
+                    if let Some((_, item)) = self.items.get(idx) {
+                        match item {
+                            StashedItem::Literal(raw) => out.push_str(raw),
+                            StashedItem::Phoneme { text: word, ipa } => {
+                                out.push_str(&ipa_format.format(word, ipa));
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            out.push(c);
+        }
+        collapse_ws(&out)
     }
 }
 
@@ -565,6 +928,44 @@ fn replace_lexicon_entry(text: &str, entry: &LexiconEntry, stash: &mut Stash) ->
             }
         }
         out.push_str(&text[pos..]);
+        return out;
+    }
+
+    if entry.term_lower.is_ascii() {
+        let target = entry.term_lower.as_bytes();
+        let tlen = target.len();
+        let bytes = text.as_bytes();
+        let n = bytes.len();
+        let mut i = 0usize;
+        let mut last = 0usize;
+        while i < n {
+            if bytes[i] == 0xEE && i + 2 < n && bytes[i + 1] == 0x80 {
+                if bytes[i + 2] == 0x80 {
+                    inside_sentinel = true;
+                    i += 3;
+                    continue;
+                } else if bytes[i + 2] == 0x81 {
+                    inside_sentinel = false;
+                    i += 3;
+                    continue;
+                }
+            }
+            if !inside_sentinel
+                && i + tlen <= n
+                && bytes[i].to_ascii_lowercase() == target[0]
+                && bytes[i..i + tlen].eq_ignore_ascii_case(target)
+                && boundary_ok(text, i, i + tlen, &entry.term)
+            {
+                out.push_str(&text[last..i]);
+                out.push_str(&stash_pronunciation(entry, &text[i..i + tlen], stash));
+                i += tlen;
+                last = i;
+                continue;
+            }
+            let ch = text[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+        out.push_str(&text[last..]);
         return out;
     }
 

@@ -2,7 +2,9 @@
 //! (URLs, emails, filepaths, filenames, versions/IPs, numeric dates, phone numbers,
 //! tracking/alphanumeric codes, long IDs, numeric ranges, fractions, and math).
 
-use super::common::{digits_to_words, next_char, next_is_dot_alnum, prev_char, replace_bounded};
+use super::common::{
+    digits_to_words, has_ascii_digit, next_char, next_is_dot_alnum, prev_char, replace_bounded,
+};
 use regex::{Captures, Regex};
 use std::sync::OnceLock;
 
@@ -504,129 +506,181 @@ fn speak_version_parts(ver: &str, cfg: &HardTextLang) -> String {
         .join(&format!(" {} ", cfg.version_dot))
 }
 
+#[inline]
+fn has_dot_ascii_alpha(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.windows(2)
+        .any(|w| w[0] == b'.' && w[1].is_ascii_alphabetic())
+}
+
+#[inline]
+fn has_digit_dot_digit(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.windows(3)
+        .any(|w| w[1] == b'.' && w[0].is_ascii_digit() && w[2].is_ascii_digit())
+}
+
 /// Pass 1: URLs, emails, bare domains (with paths), filepaths, filenames, dotted versions & IPs.
 pub(crate) fn normalize_web_files_versions(text: &str, cfg: &HardTextLang) -> String {
+    if !text.bytes().any(|b| matches!(b, b'.' | b'/' | b'@')) {
+        return text.to_string();
+    }
     let r = common_res();
 
     // 1a. Full URLs (`https://...`, `http://...`, `www....`)
-    let s = r
-        .re_url
-        .replace_all(text, |c: &Captures| {
-            let full = &c[0];
-            let trimmed = full.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
-            let trail = &full[trimmed.len()..];
-            format!("{}{trail}", speak_url(trimmed, cfg))
-        })
-        .into_owned();
+    let s = if text.contains("://")
+        || text
+            .as_bytes()
+            .windows(4)
+            .any(|w| w.eq_ignore_ascii_case(b"www."))
+    {
+        r.re_url
+            .replace_all(text, |c: &Captures| {
+                let full = &c[0];
+                let trimmed = full.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
+                let trail = &full[trimmed.len()..];
+                format!("{}{trail}", speak_url(trimmed, cfg))
+            })
+            .into_owned()
+    } else {
+        text.to_string()
+    };
 
     // 1b. Emails
-    let s = r
-        .re_email
-        .replace_all(&s, |c: &Captures| {
-            let user = speak_delimited_ident(&c[1], cfg, false);
-            let host = speak_delimited_ident(&c[2], cfg, true);
-            format!("{user} {} {host}", cfg.at)
-        })
-        .into_owned();
+    let s = if s.contains('@') {
+        r.re_email
+            .replace_all(&s, |c: &Captures| {
+                let user = speak_delimited_ident(&c[1], cfg, false);
+                let host = speak_delimited_ident(&c[2], cfg, true);
+                format!("{user} {} {host}", cfg.at)
+            })
+            .into_owned()
+    } else {
+        s
+    };
 
     // 1c. Bare domains with optional paths (`gradium.sh/docs`, `bit.ly/3kTx9Q`, `status.example.com`)
     // Run BEFORE `re_filename` so `gradium.sh/docs` isn't split at `.sh`!
-    let s = replace_bounded(
-        &r.re_bare_domain,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(|c| c == '@' || c == '/')
-                && !next_char(src, end).is_some_and(|c| c == '\'')
-        },
-        |c| {
-            let full = &c[0];
-            let trimmed = full.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
-            let trail = &full[trimmed.len()..];
-            format!("{}{trail}", speak_url(trimmed, cfg))
-        },
-    );
+    let s = if has_dot_ascii_alpha(&s) {
+        replace_bounded(
+            &r.re_bare_domain,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(|c| c == '@' || c == '/')
+                    && !next_char(src, end).is_some_and(|c| c == '\'')
+            },
+            |c| {
+                let full = &c[0];
+                let trimmed = full.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
+                let trail = &full[trimmed.len()..];
+                format!("{}{trail}", speak_url(trimmed, cfg))
+            },
+        )
+    } else {
+        s
+    };
 
     // 1d. Filepaths (`/var/log/app/error.log`, `Documents/backup_2026.zip`)
-    let s = replace_bounded(
-        &r.re_filepath,
-        &s,
-        |src, start, _| {
-            !prev_char(src, start).is_some_and(|c| c.is_alphanumeric() || matches!(c, '@' | ':'))
-        },
-        |c| {
-            let full = &c[0];
-            let trimmed = full.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
-            let trail = &full[trimmed.len()..];
-            format!("{}{trail}", speak_delimited_ident(trimmed, cfg, true))
-        },
-    );
+    let s = if s.contains('/') {
+        replace_bounded(
+            &r.re_filepath,
+            &s,
+            |src, start, _| {
+                !prev_char(src, start)
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '@' | ':'))
+            },
+            |c| {
+                let full = &c[0];
+                let trimmed = full.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
+                let trail = &full[trimmed.len()..];
+                format!("{}{trail}", speak_delimited_ident(trimmed, cfg, true))
+            },
+        )
+    } else {
+        s
+    };
 
     // 1e. Standalone filenames (`report_final_v3.pdf`, `logo_dark@2x.png`, `nginx.conf`)
-    let s = replace_bounded(
-        &r.re_filename,
-        &s,
-        |src, start, _| !prev_char(src, start).is_some_and(|c| c == '/' || c == '@'),
-        |c| {
-            let stem = speak_delimited_ident(&c[1], cfg, false);
-            let ext = speak_identifier_token(&c[2], cfg, true);
-            format!("{stem} {} {ext}", cfg.dot)
-        },
-    );
+    let s = if has_dot_ascii_alpha(&s) {
+        replace_bounded(
+            &r.re_filename,
+            &s,
+            |src, start, _| !prev_char(src, start).is_some_and(|c| c == '/' || c == '@'),
+            |c| {
+                let stem = speak_delimited_ident(&c[1], cfg, false);
+                let ext = speak_identifier_token(&c[2], cfg, true);
+                format!("{stem} {} {ext}", cfg.dot)
+            },
+        )
+    } else {
+        s
+    };
+
+    if !has_digit_dot_digit(&s) {
+        return s;
+    }
 
     // 1f. 3+ part dotted versions & IPv4 addresses (`2.4.1`, `v2.4.1`, `10.0.19045`, `3.0.0.4.388`, `6.5.0-14`)
     // Run BEFORE `re_version_ctx` so `v2.4.1.` isn't partially matched by 2-part `v2.4`!
-    let s = replace_bounded(
-        &r.re_version_3plus,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start)
-                .is_some_and(|c| c == '/' || c == '.' || c.is_ascii_alphanumeric())
-            {
-                return false;
-            }
-            if next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
-                || next_is_dot_alnum(src, end)
-            {
-                return false;
-            }
-            let matched = &src[start..end];
-            if !matched.starts_with(['v', 'V']) && !matched.contains('-') {
-                let parts: Vec<&str> = matched.split('.').collect();
-                if parts.len() == 3 && parts[2].len() == 4 {
-                    if let (Ok(d), Ok(m), Ok(y)) = (
-                        parts[0].parse::<u32>(),
-                        parts[1].parse::<u32>(),
-                        parts[2].parse::<u32>(),
-                    ) {
-                        if (1..=31).contains(&d)
-                            && (1..=12).contains(&m)
-                            && (1900..=2099).contains(&y)
-                        {
-                            return false;
+    let s = if s.bytes().filter(|&b| b == b'.').count() >= 2 {
+        replace_bounded(
+            &r.re_version_3plus,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start)
+                    .is_some_and(|c| c == '/' || c == '.' || c.is_ascii_alphanumeric())
+                {
+                    return false;
+                }
+                if next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric())
+                    || next_is_dot_alnum(src, end)
+                {
+                    return false;
+                }
+                let matched = &src[start..end];
+                if !matched.starts_with(['v', 'V']) && !matched.contains('-') {
+                    let parts: Vec<&str> = matched.split('.').collect();
+                    if parts.len() == 3 && parts[2].len() == 4 {
+                        if let (Ok(d), Ok(m), Ok(y)) = (
+                            parts[0].parse::<u32>(),
+                            parts[1].parse::<u32>(),
+                            parts[2].parse::<u32>(),
+                        ) {
+                            if (1..=31).contains(&d)
+                                && (1..=12).contains(&m)
+                                && (1900..=2099).contains(&y)
+                            {
+                                return false;
+                            }
                         }
                     }
                 }
-            }
-            true
-        },
-        |c| {
-            let mut out = String::new();
-            if c.get(1).is_some() {
-                out.push_str(&cfg.letter_name('V'));
-                out.push(' ');
-            }
-            out.push_str(&speak_version_parts(&c[2], cfg));
-            if let Some(suf) = c.get(3) {
-                out.push(' ');
-                out.push_str(cfg.dash);
-                out.push(' ');
-                out.push_str(&speak_identifier_token(suf.as_str(), cfg, false));
-            }
-            out
-        },
-    );
+                true
+            },
+            |c| {
+                let mut out = String::new();
+                if c.get(1).is_some() {
+                    out.push_str(&cfg.letter_name('V'));
+                    out.push(' ');
+                }
+                out.push_str(&speak_version_parts(&c[2], cfg));
+                if let Some(suf) = c.get(3) {
+                    out.push(' ');
+                    out.push_str(cfg.dash);
+                    out.push(' ');
+                    out.push_str(&speak_identifier_token(suf.as_str(), cfg, false));
+                }
+                out
+            },
+        )
+    } else {
+        s
+    };
 
     // 1g. Context-gated 2-part versions (`version 2.4`, `v2.4`, `v. 1.8`)
+    if !has_digit_dot_digit(&s) {
+        return s;
+    }
     replace_bounded(
         &r.re_version_ctx,
         &s,
@@ -654,68 +708,121 @@ pub(crate) fn normalize_numeric_dates(
     cfg: &HardTextLang,
     allow_en_mdy_fallback: bool,
 ) -> String {
+    if !has_ascii_digit(text) || !text.bytes().any(|b| matches!(b, b'-' | b'/' | b'.')) {
+        return text.to_string();
+    }
     let r = common_res();
 
     // 2a. ISO YYYY-MM-DD
-    let s = replace_bounded(
-        &r.re_iso_date,
-        text,
-        |src, start, end| {
-            !prev_char(src, start)
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/')
-                && !next_char(src, end)
+    let s = if text.contains('-') {
+        replace_bounded(
+            &r.re_iso_date,
+            text,
+            |src, start, end| {
+                !prev_char(src, start)
                     .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/')
-        },
-        |c| {
-            let y: i128 = c[1].parse().unwrap_or(2000);
-            let m: u32 = c[2].parse().unwrap_or(1);
-            let d: u32 = c[3].parse().unwrap_or(1);
-            let start = c.get(0).unwrap().start();
-            (cfg.format_date)(d, m, Some(y), &text[..start])
-        },
-    );
+                    && !next_char(src, end)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '/')
+            },
+            |c| {
+                let y: i128 = c[1].parse().unwrap_or(2000);
+                let m: u32 = c[2].parse().unwrap_or(1);
+                let d: u32 = c[3].parse().unwrap_or(1);
+                let start = c.get(0).unwrap().start();
+                (cfg.format_date)(d, m, Some(y), &text[..start])
+            },
+        )
+    } else {
+        text.to_string()
+    };
 
-    // 2b. 3-part slash numeric reference (`2026/0917/44`)
-    let s = replace_bounded(
-        &r.re_slash_ref,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-        },
-        |c| {
-            format!(
-                "{} {} {} {} {}",
-                cfg.digit_words(&c[1]),
-                cfg.slash,
-                cfg.digit_words(&c[2]),
-                cfg.slash,
-                cfg.digit_words(&c[3])
-            )
-        },
-    );
+    // 2b, 2c, 2e, 2f: Slash-based references, dates, and expiry
+    let s = if s.contains('/') {
+        let s = replace_bounded(
+            &r.re_slash_ref,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+                    && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+            },
+            |c| {
+                format!(
+                    "{} {} {} {} {}",
+                    cfg.digit_words(&c[1]),
+                    cfg.slash,
+                    cfg.digit_words(&c[2]),
+                    cfg.slash,
+                    cfg.digit_words(&c[3])
+                )
+            },
+        );
+        let s = replace_bounded(
+            &r.re_slash_date_full,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+                    && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+            },
+            |c| {
+                let a: u32 = c[1].parse().unwrap_or(1);
+                let b: u32 = c[2].parse().unwrap_or(1);
+                let y: i128 = c[3].parse().unwrap_or(2000);
+                let (d, m) = if allow_en_mdy_fallback && a <= 12 && b > 12 {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                let start = c.get(0).unwrap().start();
+                (cfg.format_date)(d, m, Some(y), &s[..start])
+            },
+        );
+        let s = replace_bounded(
+            &r.re_expiry_mmyy,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+                    && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+            },
+            |c| format!("{}, {}", cfg.digit_words(&c[1]), cfg.digit_words(&c[2])),
+        );
+        replace_bounded(
+            &r.re_slash_date_short,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+                    || next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
+                {
+                    return false;
+                }
+                let matched = &src[start..end];
+                if matched == "24/7" {
+                    return false;
+                }
+                let (a_s, b_s) = matched.split_once('/').unwrap();
+                let a: u32 = a_s.parse().unwrap_or(0);
+                let b: u32 = b_s.parse().unwrap_or(0);
+                if !(1..=31).contains(&a) || !(1..=12).contains(&b) {
+                    return false;
+                }
+                if a_s.starts_with('0') || b_s.starts_with('0') || a > 12 || (a >= 10 && b >= 10) {
+                    return true;
+                }
+                preceded_by_any_word(&src[..start], cfg.date_preps)
+            },
+            |c| {
+                let d: u32 = c[1].parse().unwrap_or(1);
+                let m: u32 = c[2].parse().unwrap_or(1);
+                let start = c.get(0).unwrap().start();
+                (cfg.format_date)(d, m, None, &s[..start])
+            },
+        )
+    } else {
+        s
+    };
 
-    // 2c. Full slash date DD/MM/YYYY
-    let s = replace_bounded(
-        &r.re_slash_date_full,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-        },
-        |c| {
-            let a: u32 = c[1].parse().unwrap_or(1);
-            let b: u32 = c[2].parse().unwrap_or(1);
-            let y: i128 = c[3].parse().unwrap_or(2000);
-            let (d, m) = if allow_en_mdy_fallback && a <= 12 && b > 12 {
-                (b, a)
-            } else {
-                (a, b)
-            };
-            let start = c.get(0).unwrap().start();
-            (cfg.format_date)(d, m, Some(y), &s[..start])
-        },
-    );
+    if !s.contains('.') {
+        return s;
+    }
 
     // 2d. Full dot date DD.MM.YYYY (allow sentence-ending period!)
     let s = replace_bounded(
@@ -732,52 +839,6 @@ pub(crate) fn normalize_numeric_dates(
             let y: i128 = c[3].parse().unwrap_or(2000);
             let start = c.get(0).unwrap().start();
             (cfg.format_date)(d, m, Some(y), &s[..start])
-        },
-    );
-
-    // 2e. Card expiry MM/YY (`08/27`, `11/29`)
-    let s = replace_bounded(
-        &r.re_expiry_mmyy,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-                && !next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-        },
-        |c| format!("{}, {}", cfg.digit_words(&c[1]), cfg.digit_words(&c[2])),
-    );
-
-    // 2f. Short slash date DD/MM (preserves proper fractions `1/2`, `3/4` and `24/7`)
-    let s = replace_bounded(
-        &r.re_slash_date_short,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-                || next_char(src, end).is_some_and(|c| c.is_ascii_alphanumeric() || c == '/')
-            {
-                return false;
-            }
-            let matched = &src[start..end];
-            if matched == "24/7" {
-                return false;
-            }
-            let (a_s, b_s) = matched.split_once('/').unwrap();
-            let a: u32 = a_s.parse().unwrap_or(0);
-            let b: u32 = b_s.parse().unwrap_or(0);
-            if !(1..=31).contains(&a) || !(1..=12).contains(&b) {
-                return false;
-            }
-            // Zero-padded (`09/10`, `14/03`), day > 12 (`31/12`), or improper-fraction
-            // pair with 2-digit day/month (`12/10`, `12/11`, `11/10`)
-            if a_s.starts_with('0') || b_s.starts_with('0') || a > 12 || (a >= 10 && b >= 10) {
-                return true;
-            }
-            preceded_by_any_word(&src[..start], cfg.date_preps)
-        },
-        |c| {
-            let d: u32 = c[1].parse().unwrap_or(1);
-            let m: u32 = c[2].parse().unwrap_or(1);
-            let start = c.get(0).unwrap().start();
-            (cfg.format_date)(d, m, None, &s[..start])
         },
     );
 
@@ -831,180 +892,218 @@ pub(crate) fn normalize_numeric_dates(
 /// Pass 3: Tracking codes, `#code`, hyphenated alphanumeric codes, license plates,
 /// international & national phone numbers, grouped IDs, long IDs, and leading-zero codes.
 pub(crate) fn normalize_codes_and_phones(text: &str, cfg: &HardTextLang) -> String {
+    // `#` codes may be letters only (`#ZH`)
+    if !has_ascii_digit(text) && !text.contains('#') {
+        return text.to_string();
+    }
     let r = common_res();
 
     // 3a. Multi-token tracking codes (`1Z 999 AA1 01 2345 6784`, `RR 123 456 789 GB`)
-    let s = r
-        .re_tracking_code
-        .replace_all(text, |c: &Captures| {
-            c[0].split_whitespace()
-                .map(|tok| cfg.speak_code_segment(tok))
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .into_owned();
+    let s = if text.bytes().any(|b| b.is_ascii_uppercase()) && text.contains(' ') {
+        r.re_tracking_code
+            .replace_all(text, |c: &Captures| {
+                c[0].split_whitespace()
+                    .map(|tok| cfg.speak_code_segment(tok))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .into_owned()
+    } else {
+        text.to_string()
+    };
 
     // 3b. `#code` (`#773102`, `#A12`, `#B7`, `#KX-300`, `#7`)
-    let s = replace_bounded(
-        &r.re_hash_code,
-        &s,
-        |src, start, _| !prev_char(src, start).is_some_and(|c| c.is_alphanumeric()),
-        |c| {
-            let body = &c[1];
-            let spoken = if body.bytes().all(|b| b.is_ascii_digit()) {
-                if body.len() >= 5 || (body.len() >= 2 && body.starts_with('0')) {
-                    cfg.digit_words(body)
+    let s = if s.contains('#') {
+        replace_bounded(
+            &r.re_hash_code,
+            &s,
+            |src, start, _| !prev_char(src, start).is_some_and(|c| c.is_alphanumeric()),
+            |c| {
+                let body = &c[1];
+                let spoken = if body.bytes().all(|b| b.is_ascii_digit()) {
+                    if body.len() >= 5 || (body.len() >= 2 && body.starts_with('0')) {
+                        cfg.digit_words(body)
+                    } else {
+                        (cfg.int_to_words)(body.parse().unwrap_or(0))
+                    }
                 } else {
-                    (cfg.int_to_words)(body.parse().unwrap_or(0))
+                    body.split('-')
+                        .map(|seg| cfg.speak_code_segment(seg))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                format!("{} {spoken}", cfg.number_word)
+            },
+        )
+    } else {
+        s
+    };
+
+    // 3c. Hyphenated alphanumeric codes (`AB-4471-Z`, `X7K-29Q`, `4F-8H-2Q`, `7X-19`, `IC-2042`)
+    let s = if s.contains('-') && s.bytes().any(|b| b.is_ascii_uppercase()) {
+        replace_bounded(
+            &r.re_hyphen_code,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start).is_some_and(|c| c.is_alphanumeric() || c == '-')
+                    || next_char(src, end).is_some_and(|c| c.is_alphanumeric() || c == '-')
+                {
+                    return false;
                 }
-            } else {
-                body.split('-')
+                let m = &src[start..end];
+                if !m.bytes().any(|b| b.is_ascii_digit())
+                    || !m.bytes().any(|b| b.is_ascii_uppercase())
+                {
+                    return false;
+                }
+                if m.starts_with("COVID-") {
+                    return false;
+                }
+                true
+            },
+            |c| {
+                c[1].split('-')
                     .map(|seg| cfg.speak_code_segment(seg))
                     .collect::<Vec<_>>()
                     .join(", ")
-            };
-            format!("{} {spoken}", cfg.number_word)
-        },
-    );
-
-    // 3c. Hyphenated alphanumeric codes (`AB-4471-Z`, `X7K-29Q`, `4F-8H-2Q`, `7X-19`, `IC-2042`)
-    let s = replace_bounded(
-        &r.re_hyphen_code,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start).is_some_and(|c| c.is_alphanumeric() || c == '-')
-                || next_char(src, end).is_some_and(|c| c.is_alphanumeric() || c == '-')
-            {
-                return false;
-            }
-            let m = &src[start..end];
-            // Must contain at least one uppercase letter AND at least one digit
-            if !m.bytes().any(|b| b.is_ascii_digit()) || !m.bytes().any(|b| b.is_ascii_uppercase())
-            {
-                return false;
-            }
-            // Skip well-known pronounceable hyphenated names like `COVID-19`
-            if m.starts_with("COVID-") {
-                return false;
-            }
-            true
-        },
-        |c| {
-            c[1].split('-')
-                .map(|seg| cfg.speak_code_segment(seg))
-                .collect::<Vec<_>>()
-                .join(", ")
-        },
-    );
+            },
+        )
+    } else {
+        s
+    };
 
     // 3d. License plates / alternating alphanumeric serials (`KTR7A38`)
-    let s = replace_bounded(
-        &r.re_plate_code,
-        &s,
-        |src, start, end| {
-            !prev_char(src, start).is_some_and(|c| c.is_alphanumeric())
-                && !next_char(src, end).is_some_and(|c| c.is_alphanumeric())
-        },
-        |c| cfg.speak_code_segment(&c[1]),
-    );
+    let s = if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        replace_bounded(
+            &r.re_plate_code,
+            &s,
+            |src, start, end| {
+                !prev_char(src, start).is_some_and(|c| c.is_alphanumeric())
+                    && !next_char(src, end).is_some_and(|c| c.is_alphanumeric())
+            },
+            |c| cfg.speak_code_segment(&c[1]),
+        )
+    } else {
+        s
+    };
 
     // 3e. International phone numbers (`+33 6 77 90 04 56`, `+49 69 96011100`, `+55 31 3296-0111`)
-    let s = replace_bounded(
-        &r.re_intl_phone,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start).is_some_and(|c| c.is_alphanumeric())
-                || next_char(src, end).is_some_and(|c| c.is_alphanumeric())
-            {
-                return false;
-            }
-            src[start..end].bytes().filter(u8::is_ascii_digit).count() >= 7
-        },
-        |c| {
-            let cc = cfg.digit_words(&c[1]);
-            let groups: Vec<String> = c[2]
-                .split(|ch: char| ch.is_whitespace() || matches!(ch, '-' | '.' | '(' | ')'))
-                .filter(|g| !g.is_empty())
-                .map(|g| cfg.digit_words(g))
-                .collect();
-            format!("{} {cc}, {}", cfg.plus, groups.join(", "))
-        },
-    );
+    let s = if s.contains('+') {
+        replace_bounded(
+            &r.re_intl_phone,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start).is_some_and(|c| c.is_alphanumeric())
+                    || next_char(src, end).is_some_and(|c| c.is_alphanumeric())
+                {
+                    return false;
+                }
+                src[start..end].bytes().filter(u8::is_ascii_digit).count() >= 7
+            },
+            |c| {
+                let cc = cfg.digit_words(&c[1]);
+                let groups: Vec<String> = c[2]
+                    .split(|ch: char| ch.is_whitespace() || matches!(ch, '-' | '.' | '(' | ')'))
+                    .filter(|g| !g.is_empty())
+                    .map(|g| cfg.digit_words(g))
+                    .collect();
+                format!("{} {cc}, {}", cfg.plus, groups.join(", "))
+            },
+        )
+    } else {
+        s
+    };
 
     // 3f. National leading-zero phone numbers (`020 7946 0018`, `01 42 68 53 00`, `030 79460018`)
-    let s = replace_bounded(
-        &r.re_nat_zero_phone,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start).is_some_and(|c| c.is_alphanumeric() || c == '+')
-                || next_char(src, end).is_some_and(|c| c.is_alphanumeric())
-            {
-                return false;
-            }
-            src[start..end].bytes().filter(u8::is_ascii_digit).count() >= 7
-        },
-        |c| {
-            let mut groups = vec![cfg.digit_words(&c[1])];
-            for g in c[2]
-                .split(|ch: char| ch.is_whitespace() || ch == '-')
-                .filter(|g| !g.is_empty())
-            {
-                groups.push(cfg.digit_words(g));
-            }
-            groups.join(", ")
-        },
-    );
+    let s = if s.contains('0') && (s.contains(' ') || s.contains('-')) {
+        replace_bounded(
+            &r.re_nat_zero_phone,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start).is_some_and(|c| c.is_alphanumeric() || c == '+')
+                    || next_char(src, end).is_some_and(|c| c.is_alphanumeric())
+                {
+                    return false;
+                }
+                src[start..end].bytes().filter(u8::is_ascii_digit).count() >= 7
+            },
+            |c| {
+                let mut groups = vec![cfg.digit_words(&c[1])];
+                for g in c[2]
+                    .split(|ch: char| ch.is_whitespace() || ch == '-')
+                    .filter(|g| !g.is_empty())
+                {
+                    groups.push(cfg.digit_words(g));
+                }
+                groups.join(", ")
+            },
+        )
+    } else {
+        s
+    };
 
     // 3g. Grouped policy / tracking / 9-digit national phone numbers
-    let s = replace_bounded(
-        &r.re_grouped_id,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start)
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '+' | '$' | '€' | '£' | '¥' | '￥' | '₩' | '₹' | '৳' | '฿'))
-                || next_char(src, end)
+    let s = if s.contains(' ') {
+        replace_bounded(
+            &r.re_grouped_id,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start).is_some_and(|c| {
+                    c.is_alphanumeric()
+                        || matches!(
+                            c,
+                            '+' | '$' | '€' | '£' | '¥' | '￥' | '₩' | '₹' | '৳' | '฿'
+                        )
+                }) || next_char(src, end)
                     .is_some_and(|c| c.is_alphanumeric() || matches!(c, ',' | '.'))
-            {
-                return false;
-            }
-            let matched = &src[start..end];
-            let total_digits = matched.bytes().filter(u8::is_ascii_digit).count();
-            if total_digits < 7 || followed_by_currency_or_unit(&src[end..]) {
-                return false;
-            }
-            if !is_space_thousands_shape(matched) {
-                return true;
-            }
-            total_digits == 9 && !matched.ends_with("000")
-        },
-        |c| {
-            c[1].split_whitespace()
-                .map(|g| cfg.digit_words(g))
-                .collect::<Vec<_>>()
-                .join(", ")
-        },
-    );
+                {
+                    return false;
+                }
+                let matched = &src[start..end];
+                let total_digits = matched.bytes().filter(u8::is_ascii_digit).count();
+                if total_digits < 7 || followed_by_currency_or_unit(&src[end..]) {
+                    return false;
+                }
+                if !is_space_thousands_shape(matched) {
+                    return true;
+                }
+                total_digits == 9 && !matched.ends_with("000")
+            },
+            |c| {
+                c[1].split_whitespace()
+                    .map(|g| cfg.digit_words(g))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        )
+    } else {
+        s
+    };
 
     // 3h. Short 6-digit helpline numbers when preceded by phone context (`die 116 117`)
-    static RE_HELPLINE: OnceLock<Regex> = OnceLock::new();
-    let re_helpline = RE_HELPLINE.get_or_init(|| Regex::new(r"\b(\d{3})\s+(\d{3})\b").unwrap());
-    let s = replace_bounded(
-        re_helpline,
-        &s,
-        |src, start, end| {
-            if prev_char(src, start).is_some_and(|c| c.is_alphanumeric())
-                || next_char(src, end)
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, ',' | '.'))
-            {
-                return false;
-            }
-            let matched = &src[start..end];
-            !matched.ends_with("000")
-                && !followed_by_currency_or_unit(&src[end..])
-                && preceded_by_any_word(&src[..start], cfg.phone_preps)
-        },
-        |c| format!("{}, {}", cfg.digit_words(&c[1]), cfg.digit_words(&c[2])),
-    );
+    let s = if !cfg.phone_preps.is_empty() && s.contains(' ') {
+        static RE_HELPLINE: OnceLock<Regex> = OnceLock::new();
+        let re_helpline = RE_HELPLINE.get_or_init(|| Regex::new(r"\b(\d{3})\s+(\d{3})\b").unwrap());
+        replace_bounded(
+            re_helpline,
+            &s,
+            |src, start, end| {
+                if prev_char(src, start).is_some_and(|c| c.is_alphanumeric())
+                    || next_char(src, end)
+                        .is_some_and(|c| c.is_alphanumeric() || matches!(c, ',' | '.'))
+                {
+                    return false;
+                }
+                let matched = &src[start..end];
+                !matched.ends_with("000")
+                    && !followed_by_currency_or_unit(&src[end..])
+                    && preceded_by_any_word(&src[..start], cfg.phone_preps)
+            },
+            |c| format!("{}, {}", cfg.digit_words(&c[1]), cfg.digit_words(&c[2])),
+        )
+    } else {
+        s
+    };
 
     // 3i. Long unbroken 6+ digit order/reference IDs (`48213907`, `773102`)
     let s = replace_bounded(
@@ -1013,7 +1112,10 @@ pub(crate) fn normalize_codes_and_phones(text: &str, cfg: &HardTextLang) -> Stri
         |src, start, end| {
             if prev_char(src, start).is_some_and(|c| {
                 c.is_alphanumeric()
-                    || matches!(c, '$' | '€' | '£' | '¥' | '￥' | '₩' | '₹' | '৳' | '฿' | '.' | ',' | '+' | '-')
+                    || matches!(
+                        c,
+                        '$' | '€' | '£' | '¥' | '￥' | '₩' | '₹' | '৳' | '฿' | '.' | ',' | '+' | '-'
+                    )
             }) {
                 return false;
             }
@@ -1027,6 +1129,9 @@ pub(crate) fn normalize_codes_and_phones(text: &str, cfg: &HardTextLang) -> Stri
     );
 
     // 3j. Leading-zero codes (`00412`, `07` standalone — guarding against `30 000`, `1 010`, `50 000`)
+    if !s.contains('0') {
+        return s;
+    }
     replace_bounded(
         &r.re_leading_zero,
         &s,
@@ -1060,6 +1165,9 @@ pub(crate) fn normalize_numeric_ranges(
     score_when_desc: bool,
     decimal_fn: fn(&str) -> String,
 ) -> String {
+    if !has_ascii_digit(text) || !text.bytes().any(|b| matches!(b, b'-' | 0xE2)) {
+        return text.to_string();
+    }
     static RE_RANGE: OnceLock<Regex> = OnceLock::new();
     let re = RE_RANGE
         .get_or_init(|| Regex::new(r"(\d+(?:[,.]\d+)?)\s*[-–—]\s*(\d+(?:[,.]\d+)?)").unwrap());
@@ -1143,6 +1251,13 @@ pub(crate) fn normalize_fractions_and_math(
     w: &MathFracWords,
     expand_ascii_fracs: bool,
 ) -> String {
+    if !text
+        .bytes()
+        .any(|b| matches!(b, b'+' | b'-' | b'=' | b'/' | 0xC2 | 0xE2))
+        && !text.contains('×')
+    {
+        return text.to_string();
+    }
     static RES: OnceLock<MathRes> = OnceLock::new();
     let r = RES.get_or_init(|| MathRes {
         mixed_half: Regex::new(r"(\d+)½").unwrap(),
@@ -1229,6 +1344,9 @@ pub(crate) fn normalize_fractions_and_math(
 
 /// Zero-padded numeric hyphen codes (`2026-0417`) that are neither ISO dates nor ranges.
 pub(crate) fn normalize_zero_padded_hyphen_codes(text: &str, cfg: &HardTextLang) -> String {
+    if !text.contains("-0") {
+        return text.to_string();
+    }
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"\b(\d{2,4})-(0\d{2,6})\b").unwrap());
     replace_bounded(
@@ -1269,6 +1387,9 @@ pub(crate) fn normalize_hard_text_core(text: &str, cfg: &HardTextLang) -> String
 
 /// Compact product/model codes like `S24`, `PS5`, `X1`, `T2`, `8a` (excluding `1080p`, `720p`, `H264`, `32B`, `Suite 402BC`).
 pub(crate) fn normalize_short_model_codes(text: &str, cfg: &HardTextLang) -> String {
+    if !has_ascii_digit(text) || !text.bytes().any(|b| b.is_ascii_uppercase()) {
+        return text.to_string();
+    }
     static RE_MODEL: OnceLock<Regex> = OnceLock::new();
     // 1-2 uppercase letters + 1-2 digits (e.g. S24, PS5, X1, T2, B12, A4, D1)
     let re = RE_MODEL.get_or_init(|| Regex::new(r"\b([A-Z]{1,2})(\d{1,2})\b").unwrap());

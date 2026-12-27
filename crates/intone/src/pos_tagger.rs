@@ -5,21 +5,105 @@
 //! `wasm32-unknown-unknown` with exact `i32` integer scoring over `i8` weights.
 
 use flate2::read::GzDecoder;
-use regex::Regex;
+use std::borrow::Cow;
 use std::io::Read;
+#[cfg(feature = "embedded-en-pos")]
 use std::sync::OnceLock;
+
+#[inline]
+fn is_en_word_char(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || matches!(c, '\u{00C0}'..='\u{00D6}' | '\u{00D8}'..='\u{00F6}' | '\u{00F8}'..='\u{00FF}')
+}
 
 /// Tokenize English text into the word + punctuation stream expected by [`EnPosTagger::tag`].
 ///
 /// Matches contractions and hyphenated words (`don't`, `well-read`) as single tokens and
 /// splits punctuation into individual tokens.
 pub fn tokenize_en(text: &str) -> Vec<&str> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"[A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{00FF}]+(?:['-][A-Za-z\u{00C0}-\u{00D6}\u{00D8}-\u{00F6}\u{00F8}-\u{00FF}]+)*|\S")
-            .unwrap()
-    });
-    re.find_iter(text).map(|m| m.as_str()).collect()
+    let mut out = Vec::with_capacity((text.len() / 5).max(8));
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        let b = bytes[i];
+        if b < 0x80 {
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphabetic() {
+                let start = i;
+                i += 1;
+                while i < n {
+                    let nb = bytes[i];
+                    if nb < 0x80 {
+                        if nb.is_ascii_alphabetic() {
+                            i += 1;
+                        } else if (nb == b'\'' || nb == b'-') && i + 1 < n {
+                            let next_b = bytes[i + 1];
+                            if next_b.is_ascii_alphabetic() {
+                                i += 2;
+                            } else if next_b >= 0x80 {
+                                let ch = text[i + 1..].chars().next().unwrap();
+                                if is_en_word_char(ch) {
+                                    i += 1 + ch.len_utf8();
+                                } else {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    } else {
+                        let ch = text[i..].chars().next().unwrap();
+                        if is_en_word_char(ch) {
+                            i += ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out.push(&text[start..i]);
+            } else {
+                out.push(&text[i..i + 1]);
+                i += 1;
+            }
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            let clen = ch.len_utf8();
+            if ch.is_whitespace() {
+                i += clen;
+                continue;
+            }
+            if is_en_word_char(ch) {
+                let start = i;
+                i += clen;
+                while i < n {
+                    let c2 = text[i..].chars().next().unwrap();
+                    if is_en_word_char(c2) {
+                        i += c2.len_utf8();
+                    } else if (c2 == '\'' || c2 == '-') && i + 1 < n {
+                        let c3 = text[i + 1..].chars().next().unwrap();
+                        if is_en_word_char(c3) {
+                            i += 1 + c3.len_utf8();
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                out.push(&text[start..i]);
+            } else {
+                out.push(&text[i..i + clen]);
+                i += clen;
+            }
+        }
+    }
+    out
 }
 
 /// Tokenize and tag raw English text with Penn Treebank POS tags using the embedded `1.22 MB`
@@ -118,15 +202,19 @@ pub mod misaki {
 
 pub use misaki::{is_resolvable_heteronym, resolve_en_heteronym};
 
-fn norm_word(w: &str) -> String {
+#[inline]
+fn norm_word(w: &str) -> Cow<'_, str> {
     let b = w.as_bytes();
     if b.len() == 4 && b.iter().all(u8::is_ascii_digit) {
-        return "!YEAR".to_string();
+        return Cow::Borrowed("!YEAR");
     }
     if b.first().is_some_and(u8::is_ascii_digit) {
-        return "!DIGITS".to_string();
+        return Cow::Borrowed("!DIGITS");
     }
-    w.to_lowercase()
+    if b.iter().all(|&c| c < 0x80 && !c.is_ascii_uppercase()) {
+        return Cow::Borrowed(w);
+    }
+    Cow::Owned(w.to_lowercase())
 }
 
 fn word_shape(raw: &str, is_start: bool) -> &'static str {
@@ -213,14 +301,30 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[inline]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 pub struct EnPosTagger {
     classes: Vec<String>,
     /// Shared UTF-8 byte arena for `tagdict` words and `feat_index` feature keys.
     arena: Box<[u8]>,
-    /// Sorted by word bytes: `(off, len, class_idx)`.
+    /// `(off, len, class_idx)` entries for unambiguous words.
     tagdict: Box<[(u32, u8, u8)]>,
-    /// Sorted by feature bytes: `(off, len, weight_start, weight_len)`.
+    /// Open-addressed FNV-1a hash slots (`u32::MAX` = empty) indexing `tagdict`.
+    tagdict_slots: Box<[u32]>,
+    /// `(off, len, weight_start, weight_len)` entries for perceptron features.
     feat_index: Box<[(u32, u16, u32, u8)]>,
+    /// Open-addressed FNV-1a hash slots (`u32::MAX` = empty) indexing `feat_index`.
+    feat_slots: Box<[u32]>,
+    /// Cached `(weight_start, weight_len)` for the `"b"` bias feature.
+    bias_weights: Option<(u32, u8)>,
     /// Flat packed `(tag_idx, weight_i8)` entries for cache-friendly, low-overhead lookup.
     weights_data: Box<[(u8, i8)]>,
 }
@@ -247,8 +351,15 @@ impl EnPosTagger {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let owned;
         let data: &[u8] = if bytes.len() >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B {
+            let cap_hint = if bytes.len() >= 18 {
+                let tail = &bytes[bytes.len() - 4..];
+                (u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]) as usize)
+                    .min(32 * 1024 * 1024)
+            } else {
+                bytes.len() * 4
+            };
             let mut dec = GzDecoder::new(bytes);
-            let mut buf = Vec::new();
+            let mut buf = Vec::with_capacity(cap_hint);
             dec.read_to_end(&mut buf)
                 .map_err(|e| format!("Failed to gunzip en_pos.bin.gz: {e}"))?;
             owned = buf;
@@ -279,7 +390,10 @@ impl EnPosTagger {
 
         let n_tagdict = cur.read_u32()? as usize;
         let mut tagdict = Vec::with_capacity(n_tagdict);
-        for _ in 0..n_tagdict {
+        let td_cap = (n_tagdict.saturating_mul(2).max(16)).next_power_of_two();
+        let td_mask = td_cap - 1;
+        let mut tagdict_slots = vec![u32::MAX; td_cap];
+        for idx in 0..n_tagdict {
             let wlen = cur.read_u8()?;
             let tag_idx = cur.read_u8()?;
             if (tag_idx as usize) >= n_classes {
@@ -289,12 +403,21 @@ impl EnPosTagger {
             let off = u32::try_from(arena.len()).map_err(|_| "en_pos arena overflow")?;
             arena.extend_from_slice(raw);
             tagdict.push((off, wlen, tag_idx));
+            let mut slot = (fnv1a_64(raw) as usize) & td_mask;
+            while tagdict_slots[slot] != u32::MAX {
+                slot = (slot + 1) & td_mask;
+            }
+            tagdict_slots[slot] = idx as u32;
         }
 
         let n_features = cur.read_u32()? as usize;
         let mut feat_index = Vec::with_capacity(n_features);
         let mut weights_data = Vec::with_capacity(n_features * 3);
-        for _ in 0..n_features {
+        let ft_cap = (n_features.saturating_mul(2).max(16)).next_power_of_two();
+        let ft_mask = ft_cap - 1;
+        let mut feat_slots = vec![u32::MAX; ft_cap];
+        let mut bias_weights = None;
+        for idx in 0..n_features {
             let flen = cur.read_u16()?;
             let nw = cur.read_u8()?;
             let raw = cur.read_utf8(flen as usize)?;
@@ -308,24 +431,25 @@ impl EnPosTagger {
                 }
                 weights_data.push((ci, w as i8));
             }
+            if raw == b"b" {
+                bias_weights = Some((start, nw));
+            }
             feat_index.push((off, flen, start, nw));
+            let mut slot = (fnv1a_64(raw) as usize) & ft_mask;
+            while feat_slots[slot] != u32::MAX {
+                slot = (slot + 1) & ft_mask;
+            }
+            feat_slots[slot] = idx as u32;
         }
-
-        let arena = arena.into_boxed_slice();
-        tagdict.sort_unstable_by(|&(o1, l1, _), &(o2, l2, _)| {
-            arena[o1 as usize..o1 as usize + l1 as usize]
-                .cmp(&arena[o2 as usize..o2 as usize + l2 as usize])
-        });
-        feat_index.sort_unstable_by(|&(o1, l1, _, _), &(o2, l2, _, _)| {
-            arena[o1 as usize..o1 as usize + l1 as usize]
-                .cmp(&arena[o2 as usize..o2 as usize + l2 as usize])
-        });
 
         Ok(Self {
             classes,
-            arena,
+            arena: arena.into_boxed_slice(),
             tagdict: tagdict.into_boxed_slice(),
+            tagdict_slots: tagdict_slots.into_boxed_slice(),
             feat_index: feat_index.into_boxed_slice(),
+            feat_slots: feat_slots.into_boxed_slice(),
+            bias_weights,
             weights_data: weights_data.into_boxed_slice(),
         })
     }
@@ -333,26 +457,39 @@ impl EnPosTagger {
     #[inline]
     fn get_tagdict(&self, word: &str) -> Option<usize> {
         let target = word.as_bytes();
-        let idx = self
-            .tagdict
-            .binary_search_by(|&(o, l, _)| {
-                self.arena[o as usize..o as usize + l as usize].cmp(target)
-            })
-            .ok()?;
-        Some(self.tagdict[idx].2 as usize)
+        let mask = self.tagdict_slots.len() - 1;
+        let mut slot = (fnv1a_64(target) as usize) & mask;
+        loop {
+            let idx = self.tagdict_slots[slot];
+            if idx == u32::MAX {
+                return None;
+            }
+            let &(o, l, ci) = &self.tagdict[idx as usize];
+            if &self.arena[o as usize..o as usize + l as usize] == target {
+                return Some(ci as usize);
+            }
+            slot = (slot + 1) & mask;
+        }
     }
 
     #[inline]
-    fn add_feat(&self, feat: &str, scores: &mut [i32]) {
-        let target = feat.as_bytes();
-        if let Ok(idx) = self.feat_index.binary_search_by(|&(o, l, _, _)| {
-            self.arena[o as usize..o as usize + l as usize].cmp(target)
-        }) {
-            let &(_, _, start, nw) = &self.feat_index[idx];
-            let s = start as usize;
-            for &(ci, w) in &self.weights_data[s..s + nw as usize] {
-                scores[ci as usize] += w as i32;
+    fn add_feat_bytes(&self, target: &[u8], scores: &mut [i32]) {
+        let mask = self.feat_slots.len() - 1;
+        let mut slot = (fnv1a_64(target) as usize) & mask;
+        loop {
+            let idx = self.feat_slots[slot];
+            if idx == u32::MAX {
+                return;
             }
+            let &(o, l, start, nw) = &self.feat_index[idx as usize];
+            if &self.arena[o as usize..o as usize + l as usize] == target {
+                let s = start as usize;
+                for &(ci, w) in &self.weights_data[s..s + nw as usize] {
+                    scores[ci as usize] += w as i32;
+                }
+                return;
+            }
+            slot = (slot + 1) & mask;
         }
     }
 
@@ -363,20 +500,31 @@ impl EnPosTagger {
             return Vec::new();
         }
         let n_cls = self.classes.len();
-        let mut context: Vec<String> = Vec::with_capacity(n + 4);
-        context.push("-START-".to_string());
-        context.push("-START2-".to_string());
+        let mut context: Vec<Cow<'_, str>> = Vec::with_capacity(n + 4);
+        context.push(Cow::Borrowed("-START-"));
+        context.push(Cow::Borrowed("-START2-"));
         for &tok in tokens {
             context.push(norm_word(tok));
         }
-        context.push("-END-".to_string());
-        context.push("-END2-".to_string());
+        context.push(Cow::Borrowed("-END-"));
+        context.push(Cow::Borrowed("-END2-"));
 
         let mut prev: &str = "-START-";
         let mut prev2: &str = "-START2-";
         let mut out: Vec<&'a str> = Vec::with_capacity(n);
-        let mut scores = vec![0i32; n_cls];
-        let mut buf = String::with_capacity(64);
+        let mut stack_scores = [0i32; 64];
+        let mut heap_scores: Vec<i32> = if n_cls > stack_scores.len() {
+            vec![0i32; n_cls]
+        } else {
+            Vec::new()
+        };
+        let scores: &mut [i32] = if n_cls <= stack_scores.len() {
+            &mut stack_scores[..n_cls]
+        } else {
+            &mut heap_scores[..n_cls]
+        };
+        let mut fbuf = [0u8; 128];
+        let mut overflow_buf = Vec::new();
 
         for (j, &tok) in tokens.iter().enumerate() {
             let tag_str: &'a str = if let Some(ci) = self.get_tagdict(tok) {
@@ -384,23 +532,40 @@ impl EnPosTagger {
             } else {
                 scores.fill(0);
                 let i = j + 2;
-                let w = context[i].as_str();
-                let w_m1 = context[i - 1].as_str();
-                let w_m2 = context[i - 2].as_str();
-                let w_p1 = context[i + 1].as_str();
-                let w_p2 = context[i + 2].as_str();
+                let w = context[i].as_ref();
+                let w_m1 = context[i - 1].as_ref();
+                let w_m2 = context[i - 2].as_ref();
+                let w_p1 = context[i + 1].as_ref();
+                let w_p2 = context[i + 2].as_ref();
                 let s0 = suffix3(w);
                 let sh = word_shape(tok, j == 0);
 
                 // 1. bias
-                self.add_feat("b", &mut scores);
+                if let Some((start, nw)) = self.bias_weights {
+                    let s = start as usize;
+                    for &(ci, w) in &self.weights_data[s..s + nw as usize] {
+                        scores[ci as usize] += w as i32;
+                    }
+                }
 
-                // Helper macro to reuse `buf` with zero heap allocations per feature.
+                // Helper macro writing into the stack buffer with zero heap allocations.
                 macro_rules! score_f {
                     ($($part:expr),+) => {{
-                        buf.clear();
-                        $(buf.push_str($part);)+
-                        self.add_feat(&buf, &mut scores);
+                        let mut total = 0usize;
+                        $(total += $part.len();)+
+                        if total <= fbuf.len() {
+                            let mut pos = 0usize;
+                            $(
+                                let pb = $part.as_bytes();
+                                fbuf[pos..pos + pb.len()].copy_from_slice(pb);
+                                pos += pb.len();
+                            )+
+                            self.add_feat_bytes(&fbuf[..pos], scores);
+                        } else {
+                            overflow_buf.clear();
+                            $(overflow_buf.extend_from_slice($part.as_bytes());)+
+                            self.add_feat_bytes(&overflow_buf, scores);
+                        }
                     }};
                 }
 

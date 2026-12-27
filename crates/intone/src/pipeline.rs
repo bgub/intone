@@ -6,7 +6,7 @@ use crate::chunking::{
 };
 use crate::language::detect as detect_language;
 use crate::markup::{
-    preset_regex, strip_markdown, IpaFormat, Lexicon, Markdown, Stash, TagMode, TagPreset,
+    strip_markdown, IpaFormat, Lexicon, Markdown, Stash, TagMode, TagPreset,
 };
 use crate::normalizer::{clean_text, normalize_core};
 use regex::Regex;
@@ -119,7 +119,7 @@ fn run_pipeline(text: &str, lang: &str, opts: &Options, apply_markdown: bool) ->
     let mut stash = Stash::new();
     s = stash.stash_inline_ipa(&s);
     for &(preset, mode) in &opts.tags {
-        s = stash.stash_regex(&s, preset_regex(preset), mode);
+        s = stash.stash_preset(&s, preset, mode);
     }
     for re in &opts.preserve_patterns {
         s = stash.stash_regex(&s, re, TagMode::Preserve);
