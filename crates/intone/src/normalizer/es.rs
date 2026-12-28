@@ -494,26 +494,49 @@ fn should_apocopate_before(after: &str) -> bool {
 }
 
 fn es_ordinal_to_words(n: u32, fem: bool) -> Option<String> {
-    let base = match n {
-        1 => "primer",
-        2 => "segund",
-        3 => "tercer",
-        4 => "cuart",
-        5 => "quint",
-        6 => "sext",
-        7 => "séptim",
-        8 => "octav",
-        9 => "noven",
-        10 => "décim",
-        11 => "undécim",
-        12 => "duodécim",
-        20 => "vigésim",
-        30 => "trigésim",
-        50 => "quincuagésim",
-        100 => "centésim",
-        _ => return None,
+    let end = if fem { "a" } else { "o" };
+    let unit = |u: u32| -> &'static str {
+        match u {
+            1 => "primer",
+            2 => "segund",
+            3 => "tercer",
+            4 => "cuart",
+            5 => "quint",
+            6 => "sext",
+            7 => "séptim",
+            8 => "octav",
+            9 => "noven",
+            _ => "",
+        }
     };
-    Some(format!("{base}{}", if fem { "a" } else { "o" }))
+    match n {
+        1..=9 => Some(format!("{}{end}", unit(n))),
+        10 => Some(format!("décim{end}")),
+        11 => Some(format!("undécim{end}")),
+        12 => Some(format!("duodécim{end}")),
+        13..=19 => Some(format!("décim{end} {}{end}", unit(n - 10))),
+        20..=99 => {
+            let ten = match n / 10 {
+                2 => "vigésim",
+                3 => "trigésim",
+                4 => "cuadragésim",
+                5 => "quincuagésim",
+                6 => "sexagésim",
+                7 => "septuagésim",
+                8 => "octogésim",
+                9 => "nonagésim",
+                _ => return None,
+            };
+            let rem = n % 10;
+            if rem == 0 {
+                Some(format!("{ten}{end}"))
+            } else {
+                Some(format!("{ten}{end} {}{end}", unit(rem)))
+            }
+        }
+        100 => Some(format!("centésim{end}")),
+        _ => None,
+    }
 }
 
 fn es_format_date(day: u32, month: u32, year: Option<i128>, _prefix: &str) -> String {

@@ -761,10 +761,18 @@ fn spanish_issue6_edge_cases() {
         "Vendimos doscientos ochenta y un mil un boletos esta temporada."
     );
 
-    // Apocopated ordinals 1.er / 3.er
+    // Apocopated & compound ordinals (1.er, 3.er, 15.º, 15.ª, 21.º, 45.ª)
     assert_eq!(
         es("Terminó en 1.er lugar y su amigo en 3.er lugar."),
         "Terminó en primer lugar y su amigo en tercer lugar."
+    );
+    assert_eq!(
+        es("Celebramos el 15.º aniversario del proyecto."),
+        "Celebramos el décimo quinto aniversario del proyecto."
+    );
+    assert_eq!(
+        es("Es la 15.ª edición y el 21.º congreso."),
+        "Es la décima quinta edición y el vigésimo primero congreso."
     );
 
     // Symbols ≈ and &
