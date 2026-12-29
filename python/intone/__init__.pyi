@@ -18,9 +18,32 @@ class IpaEntry(TypedDict, total=False):
 
 LexiconEntry = Union[str, SpokenEntry, IpaEntry]
 
-class Chunk(TypedDict):
+class Span(TypedDict):
+    """Part of the original text and the normalized text that says it.
+
+    Usually one word, but words that only make sense together share a span: "$42 million" is said
+    "forty-two million dollars". `raw` offsets are into the whole input (or stream), `norm` offsets
+    into the `text` that came with this span.
+    """
+
+    raw: str
+    raw_start: int
+    raw_end: int
+    norm_start: int
+    norm_end: int
+
+class _Chunk(TypedDict):
     text: str
     break_after: BreakKind
+
+class Chunk(_Chunk, total=False):
+    spans: list[Span]
+    """Set if you passed `spans=True`. A rewritten word split between chunks appears whole in each."""
+
+class Normalized(TypedDict):
+    text: str
+    spans: list[Span]
+    """In order, never overlapping, and covering every word of `text` except kept tags."""
 
 def normalize(
     text: str,
@@ -34,12 +57,25 @@ def normalize(
     ipa_format: str = "markdown",
 ) -> str: ...
 
+def normalize_with_spans(
+    text: str,
+    lang: str = "en",
+    *,
+    expand: bool = True,
+    markdown: MarkdownMode = "keep",
+    tags: Optional[dict[TagKind, TagMode]] = None,
+    preserve_patterns: Optional[Sequence[str]] = None,
+    lexicon: Optional[dict[str, LexiconEntry]] = None,
+    ipa_format: str = "markdown",
+) -> Normalized: ...
+
 def chunk(
     text: str,
     max_chars: int = 280,
     *,
     min_chars: Union[int, Sequence[int], None] = None,
     abbreviations: Optional[Sequence[str]] = None,
+    spans: bool = False,
     lang: str = "en",
     expand: bool = True,
     markdown: MarkdownMode = "keep",
@@ -57,6 +93,7 @@ class StreamChunker:
         max_chars: int = 280,
         min_chars: Union[int, Sequence[int], None] = None,
         abbreviations: Optional[Sequence[str]] = None,
+        spans: bool = False,
         expand: bool = True,
         markdown: MarkdownMode = "keep",
         tags: Optional[dict[TagKind, TagMode]] = None,

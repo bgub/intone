@@ -65,6 +65,7 @@ mod markup;
 mod normalizer;
 mod pipeline;
 pub mod pos;
+mod spans;
 mod stream;
 
 pub use chunking::{spoken_len, BreakKind, Chunk, ChunkConfig};
@@ -72,5 +73,8 @@ pub use language::{
     detect as detect_language, is_supported_language, UnsupportedLanguage, SUPPORTED_LANGUAGES,
 };
 pub use markup::{strip_markdown, Entry, IpaFormat, Lexicon, Markdown, TagMode, Tags};
-pub use pipeline::{chunk, chunk_with, normalize, IntoOptions, Options};
+pub use pipeline::{chunk, chunk_with, normalize, normalize_with_spans, IntoOptions, Options};
+#[doc(hidden)]
+pub use spans::Offsets;
+pub use spans::{Normalized, Span};
 pub use stream::StreamChunker;

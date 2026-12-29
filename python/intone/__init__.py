@@ -8,18 +8,20 @@ from intone._native import (
     detect_language,
     is_supported_language,
     normalize,
+    normalize_with_spans,
     pos_tag,
     spoken_len,
     strip_markdown,
     tokenize_en,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
     "SUPPORTED_LANGUAGES",
     "normalize",
+    "normalize_with_spans",
     "chunk",
     "StreamChunker",
     "pos_tag",

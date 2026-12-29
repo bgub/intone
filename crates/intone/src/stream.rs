@@ -11,7 +11,11 @@ use crate::chunking::{
 };
 use crate::language::{Locale, UnsupportedLanguage};
 use crate::markup::Markdown;
-use crate::pipeline::{normalize_as, normalize_paragraphs, IntoOptions, Options};
+use crate::pipeline::{
+    normalize_as, normalize_paragraphs, normalize_paragraphs_traced, normalize_traced, IntoOptions,
+    Options,
+};
+use crate::spans::{distribute, Normalized};
 
 const DEFAULT_RAMP: &[usize] = &[20, 60, 120];
 
@@ -28,7 +32,10 @@ pub struct StreamChunker {
     /// `None` when detecting the language (`"auto"`).
     fixed_locale: Option<Locale>,
     detected_locale: Option<Locale>,
+    spans: bool,
     buf: String,
+    /// Bytes of the stream before `buf`.
+    consumed: usize,
     emitted: usize,
 }
 
@@ -53,7 +60,9 @@ impl StreamChunker {
             max_chars: cfg.max_chars,
             ramp: cfg.min_chars.unwrap_or_else(|| DEFAULT_RAMP.to_vec()),
             abbreviations: cfg.abbreviations,
+            spans: cfg.spans,
             buf: String::new(),
+            consumed: 0,
             emitted: 0,
         })
     }
@@ -61,6 +70,7 @@ impl StreamChunker {
     /// Discard buffered text and start a new stream with the same configuration.
     pub fn reset(&mut self) {
         self.buf.clear();
+        self.consumed = 0;
         self.emitted = 0;
         self.detected_locale = None;
     }
@@ -107,11 +117,13 @@ impl StreamChunker {
                 break;
             }
             let locale = self.resolve_locale();
-            let raw_piece = self.buf[..cut_byte].to_string();
-            self.buf = self.buf[cut_byte..]
+            let rest = self.buf[cut_byte..]
                 .trim_start_matches([' ', '\t', '\r', '\n'])
                 .to_string();
-            self.emit_normalized(&raw_piece, brk, locale, &mut out);
+            let taken = self.buf.len() - rest.len();
+            let raw_piece = std::mem::replace(&mut self.buf, rest);
+            self.emit_normalized(&raw_piece[..cut_byte], brk, locale, &mut out);
+            self.consumed += taken;
         }
         out
     }
@@ -119,20 +131,37 @@ impl StreamChunker {
     /// Flush all remaining buffered text at the end of a stream and return the final [`Chunk`]s.
     pub fn flush(&mut self) -> Vec<Chunk> {
         if self.buf.trim().is_empty() {
+            self.consumed += self.buf.len();
             self.buf.clear();
             return Vec::new();
         }
         let locale = self.resolve_locale();
         let remaining = std::mem::take(&mut self.buf);
-        let chunks = split_spoken(
-            &normalize_paragraphs(&remaining, locale, &self.opts),
+        let norm = if self.spans {
+            self.count_from_stream_start(normalize_paragraphs_traced(&remaining, locale, &self.opts))
+        } else {
+            without_spans(normalize_paragraphs(&remaining, locale, &self.opts))
+        };
+        let mut chunks = split_spoken(
+            &norm.text,
             self.max_chars,
             // Continue the ramp where `push` left off
             &self.ramp[self.emitted.min(self.ramp.len().saturating_sub(1))..],
             &self.abbreviations,
         );
+        distribute(&norm.spans, &norm.text, &mut chunks);
+        self.consumed += remaining.len();
         self.emitted += chunks.len();
         chunks
+    }
+
+    /// Count raw offsets from the start of the stream instead of the start of the buffer.
+    fn count_from_stream_start(&self, mut norm: Normalized) -> Normalized {
+        for span in &mut norm.spans {
+            span.raw_start += self.consumed;
+            span.raw_end += self.consumed;
+        }
+        norm
     }
 
     fn emit_normalized(
@@ -142,20 +171,26 @@ impl StreamChunker {
         locale: Locale,
         out: &mut Vec<Chunk>,
     ) {
-        let norm = normalize_as(raw, locale, &self.opts);
-        if norm.is_empty() {
+        let norm = if self.spans {
+            self.count_from_stream_start(normalize_traced(raw, locale, &self.opts))
+        } else {
+            without_spans(normalize_as(raw, locale, &self.opts))
+        };
+        if norm.text.is_empty() {
             return;
         }
         // Expanding numbers can push a piece past the limit. Split the normalized text as is:
         // normalizing it again would rewrite preserved tags and rendered IPA.
-        let mut chunks = if spoken_len(&norm) <= self.max_chars {
+        let mut chunks = if spoken_len(&norm.text) <= self.max_chars {
             vec![Chunk {
-                text: norm,
+                text: norm.text.clone(),
                 break_after: brk,
+                spans: Vec::new(),
             }]
         } else {
-            split_spoken(&norm, self.max_chars, &[], &self.abbreviations)
+            split_spoken(&norm.text, self.max_chars, &[], &self.abbreviations)
         };
+        distribute(&norm.spans, &norm.text, &mut chunks);
         if let Some(last) = chunks.last_mut() {
             last.break_after = match brk {
                 BreakKind::Paragraph => brk,
@@ -221,6 +256,13 @@ impl StreamChunker {
             }
         }
         None
+    }
+}
+
+fn without_spans(text: String) -> Normalized {
+    Normalized {
+        text,
+        spans: Vec::new(),
     }
 }
 

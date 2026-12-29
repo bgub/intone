@@ -17,6 +17,7 @@ Built in pure Rust and published for **Rust** (`crates.io`), **Python** (`PyPI`)
   - Protects abbreviations across 12 languages (`Dr.`, `z.B.`, `M.`, `Sr.`, `г.`, …) plus custom domain `abbreviations` (`["Art.", "q.d."]`), dialogue quote attributions (`"Wait!" she shouted.`), CJK quote continuations (`「こんにちは。」と言った。`), inline IPA, and audio tags.
   - Balanced oversized splits preferring clauses → coordinating conjunctions (`and`, `but`, `because`, …) → words, plus `min_chars` to merge short sentences. CJK syllables count as 2.5 characters, so one limit gives similar spoken durations across scripts.
   - Incremental `StreamChunker` for streaming LLM deltas. `min_chars` can be a ramp (`[20, 60, 120]` by default when streaming) for fast TTFA on chunk 1 and larger natural chunks once audio playback is underway, plus open code-fence / tag / abbreviation lookahead.
+- **Spans back to the original text (`normalize_with_spans`, or `spans` on chunks and streams)**: tells which part of the input each spoken word came from (`$42.50` → `forty-two dollars and fifty cents`), so word timings from a TTS model can highlight the original text or make subtitles. Words that can only be read together share a span (`$42 million` → `forty-two million dollars`), and every spoken word has one. Offsets count what your language counts: UTF-8 bytes in Rust, characters in Python, UTF-16 code units in JS.
 - **Compact English POS tagger (`pos_tag`, `EnPosTagger`)**: `1.22 MB` int8 Averaged Perceptron (`en_pos.bin.gz`, Penn Treebank tags) for heteronym disambiguation (`read`, `lead`, `live`, `wind`, etc.). Works natively and in WebAssembly.
 
 ---
@@ -30,12 +31,18 @@ intone = { version = "0.1", features = ["embedded-en-pos"] }
 
 ```rust
 use intone::{
-    chunk, normalize, pos::pos_tag, ChunkConfig, Entry, Lexicon, Markdown, Options, StreamChunker,
-    TagMode, Tags,
+    chunk, normalize, normalize_with_spans, pos::pos_tag, ChunkConfig, Entry, Lexicon, Markdown,
+    Options, StreamChunker, TagMode, Tags,
 };
 
 // Pass a language ("en", "en-GB", "auto", ...) directly
 let s = normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en")?;
+
+// Or also learn where each word came from
+let out = normalize_with_spans("Dr. Chen paid $42 million.", "en")?;
+let price = out.spans.last().unwrap();
+assert_eq!(price.raw, "$42 million"); // input[raw_start..raw_end]
+assert_eq!(&out.text[price.norm_start..price.norm_end], "forty-two million dollars");
 
 // Or reusable options
 let opts = Options {
@@ -62,6 +69,7 @@ let chunks = chunk("Hi. Dr. Chen arrived.\n\nNext paragraph.", 280, &opts)?;
 let config = ChunkConfig {
     min_chars: Some(vec![25]),
     abbreviations: vec!["Art.".into(), "q.d.".into()],
+    spans: true, // fill in `chunk.spans`
     ..Default::default()
 };
 let chunks = chunk("Hi. See Art. 5 for details.", config, &opts)?;
@@ -95,6 +103,10 @@ import intone
 # One-liners
 intone.normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en")
 intone.normalize("Guten Morgen, es kostet 12,50 €.", "auto")
+
+# Where each word came from. Also: intone.chunk(text, spans=True) and StreamChunker(spans=True)
+intone.normalize_with_spans("It cost $42 million.", "en")["spans"][-1]
+# {'raw': '$42 million', 'raw_start': 8, 'raw_end': 19, 'norm_start': 8, 'norm_end': 33}
 
 # Reusable plain options dict
 opts = dict(
@@ -132,10 +144,14 @@ npm install @bgub/intone
 
 ```ts
 // In Node.js (auto-initialized synchronously on import)
-import { chunk, normalize, posTag, StreamChunker } from "@bgub/intone";
+import { chunk, normalize, normalizeWithSpans, posTag, StreamChunker } from "@bgub/intone";
 
 normalize("Dr. Chen arrives at 3:45 PM with $12.50.", "en");
 normalize("Guten Morgen, es kostet 12,50 €.", "auto");
+
+// Where each word came from. Also: chunk(text, { spans: true }) and new StreamChunker({ spans: true })
+normalizeWithSpans("It cost $42 million.", "en").spans.at(-1);
+// { raw: "$42 million", rawStart: 8, rawEnd: 19, normStart: 8, normEnd: 33 }
 
 const opts = {
   lang: "en",

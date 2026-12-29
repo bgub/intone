@@ -1,5 +1,8 @@
 //! Multilingual abbreviation-, quote-, conjunction-, and markup-aware sentence and clause chunking for TTS.
 
+use crate::spans::Span;
+use std::ops::Range;
+
 /// Pause / boundary strength after an emitted [`Chunk`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakKind {
@@ -26,6 +29,12 @@ impl BreakKind {
 pub struct Chunk {
     pub text: String,
     pub break_after: BreakKind,
+    /// Which part of the input each word of `text` came from, if [`ChunkConfig::spans`] is set.
+    ///
+    /// `raw` offsets count from the start of the whole input (or stream) and `norm` offsets from
+    /// the start of this chunk. A word split between chunks is split here too, unless it was
+    /// rewritten: then each chunk has all of its `raw`.
+    pub spans: Vec<Span>,
 }
 
 /// Chunk sizes for [`chunk`](crate::chunk) and [`StreamChunker`](crate::StreamChunker).
@@ -46,6 +55,8 @@ pub struct ChunkConfig {
     pub min_chars: Option<Vec<usize>>,
     /// Extra abbreviations that don't end a sentence (e.g. `["Art.", "q.d.", "ст."]`).
     pub abbreviations: Vec<String>,
+    /// Fill in [`Chunk::spans`], for highlighting and subtitles. Default: `false`.
+    pub spans: bool,
 }
 
 impl Default for ChunkConfig {
@@ -54,6 +65,7 @@ impl Default for ChunkConfig {
             max_chars: 280,
             min_chars: None,
             abbreviations: Vec::new(),
+            spans: false,
         }
     }
 }
@@ -129,28 +141,31 @@ impl MarkupTracker {
     }
 }
 
-/// Split text into paragraphs on blank lines (`\n\s*\n`), joining single soft-wrapped newlines
-/// within a paragraph into spaces.
-pub(crate) fn split_paragraphs(text: &str) -> Vec<String> {
-    let mut paragraphs = Vec::new();
-    let mut cur = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            if !cur.is_empty() {
-                paragraphs.push(std::mem::take(&mut cur));
-            }
-        } else {
-            if !cur.is_empty() {
-                cur.push(' ');
-            }
-            cur.push_str(trimmed);
+/// Where the paragraphs of `text` are. Blank lines (`\n\s*\n`) separate them.
+pub(crate) fn paragraph_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut paragraphs: Vec<Range<usize>> = Vec::new();
+    let mut in_paragraph = false;
+    let mut next = 0;
+    for line in text.split_inclusive('\n') {
+        let start = next + (line.len() - line.trim_start().len());
+        next += line.len();
+        if line.trim().is_empty() {
+            in_paragraph = false;
+            continue;
         }
-    }
-    if !cur.is_empty() {
-        paragraphs.push(cur);
+        let end = start + line.trim().len();
+        match paragraphs.last_mut() {
+            Some(last) if in_paragraph => last.end = end,
+            _ => paragraphs.push(start..end),
+        }
+        in_paragraph = true;
     }
     paragraphs
+}
+
+/// Join the soft-wrapped lines of one paragraph with spaces.
+pub(crate) fn unwrap_lines(paragraph: &str) -> String {
+    paragraph.lines().map(str::trim).collect::<Vec<_>>().join(" ")
 }
 
 const CLOSING_QUOTES: &[char] = &['”', '’', '」', '』', '»', '"', '\'', ')', ']'];
@@ -278,6 +293,17 @@ pub(crate) fn sentence_cut_pos(
 }
 
 fn sentences<'a>(text: &'a str, extra_abbrevs: &[String]) -> Vec<&'a str> {
+    let mut start = 0;
+    sentence_ends(text, extra_abbrevs)
+        .into_iter()
+        .chain([text.len()])
+        .map(|end| text[std::mem::replace(&mut start, end)..end].trim())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Where sentences end inside `text`.
+pub(crate) fn sentence_ends(text: &str, extra_abbrevs: &[String]) -> Vec<usize> {
     let bytes = text.as_bytes();
     let mut tracker = MarkupTracker::default();
     let mut out = Vec::new();
@@ -290,15 +316,9 @@ fn sentences<'a>(text: &'a str, extra_abbrevs: &[String]) -> Vec<&'a str> {
             continue;
         }
         if let Some(next) = sentence_cut_pos(text, start, end, c, false, extra_abbrevs) {
-            let piece = text[start..next].trim();
-            if !piece.is_empty() {
-                out.push(piece);
-            }
+            out.push(next);
             start = next;
         }
-    }
-    if !text[start..].trim().is_empty() {
-        out.push(text[start..].trim());
     }
     out
 }
@@ -455,7 +475,8 @@ pub(crate) fn split<E>(
     mut count: impl FnMut(&str) -> Result<usize, E>,
 ) -> Result<Vec<Chunk>, E> {
     let mut chunks: Vec<Chunk> = Vec::new();
-    for para in split_paragraphs(text) {
+    for para in paragraph_ranges(text) {
+        let para = unwrap_lines(&text[para]);
         if let Some(last) = chunks.last_mut() {
             last.break_after = BreakKind::Paragraph;
         }
@@ -485,6 +506,7 @@ pub(crate) fn split<E>(
             chunks.push(Chunk {
                 text: cur,
                 break_after,
+                spans: Vec::new(),
             });
             cur = unit.to_string();
         }
@@ -493,6 +515,7 @@ pub(crate) fn split<E>(
             chunks.push(Chunk {
                 text: cur,
                 break_after,
+                spans: Vec::new(),
             });
         }
     }

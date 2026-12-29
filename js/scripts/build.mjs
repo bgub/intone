@@ -14,6 +14,7 @@ const assetsDir = resolve(jsDir, "assets");
 
 const WASM_EXPORTS = [
   "normalize",
+  "normalizeWithSpans",
   "chunk",
   "StreamChunker",
   "EnPosTagger",
@@ -164,6 +165,29 @@ export type LexiconEntry =
 export interface Chunk {
   text: string;
   breakAfter: BreakKind;
+  /** Set if you passed \`spans: true\`. A rewritten word split between chunks appears whole in each. */
+  spans?: Span[];
+}
+
+/**
+ * Part of the original text and the normalized text that says it. Usually one word, but words that
+ * only make sense together share a span: \`$42 million\` → \`forty-two million dollars\`.
+ */
+export interface Span {
+  /** The original text, \`input.slice(rawStart, rawEnd)\`. */
+  raw: string;
+  /** Offsets into the whole input, or the whole stream since the start or last \`reset\`. */
+  rawStart: number;
+  rawEnd: number;
+  /** Offsets into the \`text\` that came with this span. */
+  normStart: number;
+  normEnd: number;
+}
+
+export interface Normalized {
+  text: string;
+  /** In order, never overlapping, and covering every word of \`text\` except kept tags. */
+  spans: Span[];
 }
 
 export interface PosToken {
@@ -191,9 +215,12 @@ export interface ChunkOptions extends NormalizeOptions {
   minChars?: number | readonly number[];
   /** Extra abbreviations that don't end a sentence. */
   abbreviations?: readonly string[];
+  /** Tell which part of the input each word came from, for highlighting and subtitles. Default: false. */
+  spans?: boolean;
 }
 
 export function normalize(text: string, options?: string | NormalizeOptions): string;
+export function normalizeWithSpans(text: string, options?: string | NormalizeOptions): Normalized;
 export function chunk(text: string, options?: string | ChunkOptions): Chunk[];
 
 export class StreamChunker {

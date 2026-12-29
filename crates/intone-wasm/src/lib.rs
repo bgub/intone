@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use intone::{
-    pos::EnPosTagger as CorePosTagger, ChunkConfig, Entry, IpaFormat, Markdown, Options,
+    pos::EnPosTagger as CorePosTagger, ChunkConfig, Entry, IpaFormat, Markdown, Offsets, Options,
     StreamChunker as CoreStreamChunker, TagMode,
 };
 use regex::Regex;
@@ -66,6 +66,7 @@ const KNOWN_OPTION_KEYS: &[&str] = &[
     "maxChars",
     "minChars",
     "abbreviations",
+    "spans",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -91,6 +92,8 @@ struct JsOptions {
     min_chars: Option<MinChars>,
     #[serde(default)]
     abbreviations: Option<Vec<String>>,
+    #[serde(default)]
+    spans: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -98,6 +101,8 @@ struct JsOptions {
 struct JsChunk {
     text: String,
     break_after: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spans: Option<Vec<JsSpan>>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +110,41 @@ struct JsChunk {
 struct JsPosToken {
     token: String,
     tag: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsSpan {
+    raw: String,
+    raw_start: usize,
+    raw_end: usize,
+    norm_start: usize,
+    norm_end: usize,
+}
+
+#[derive(Serialize)]
+struct JsNormalized {
+    text: String,
+    spans: Vec<JsSpan>,
+}
+
+/// Offsets into `text` as JS counts them, in UTF-16 code units.
+fn js_offsets(text: impl Into<String>) -> Offsets {
+    Offsets::new(text, char::len_utf16)
+}
+
+fn spans_to_js(spans: Vec<intone::Span>, raw: &mut Offsets, norm: &str) -> Vec<JsSpan> {
+    let mut norm = js_offsets(norm);
+    spans
+        .into_iter()
+        .map(|span| JsSpan {
+            raw: span.raw,
+            raw_start: raw.get(span.raw_start),
+            raw_end: raw.get(span.raw_end),
+            norm_start: norm.get(span.norm_start),
+            norm_end: norm.get(span.norm_end),
+        })
+        .collect()
 }
 
 fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
@@ -212,6 +252,7 @@ fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
             MinChars::Ramp(ramp) => ramp,
         }),
         abbreviations: cfg.abbreviations.unwrap_or_default(),
+        spans: cfg.spans.unwrap_or_default(),
         ..Default::default()
     };
     if let Some(max_chars) = cfg.max_chars {
@@ -220,10 +261,15 @@ fn parse_options(options: JsValue) -> Result<(Options, ChunkConfig), JsValue> {
     Ok((opts, chunking))
 }
 
-fn chunks_to_js(chunks: Vec<intone::Chunk>) -> Result<JsValue, JsValue> {
+/// `raw` is set if the caller asked for spans.
+fn chunks_to_js(
+    chunks: Vec<intone::Chunk>,
+    mut raw: Option<&mut Offsets>,
+) -> Result<JsValue, JsValue> {
     let out: Vec<JsChunk> = chunks
         .into_iter()
         .map(|c| JsChunk {
+            spans: raw.as_mut().map(|raw| spans_to_js(c.spans, raw, &c.text)),
             text: c.text,
             break_after: c.break_after.as_str(),
         })
@@ -238,17 +284,35 @@ pub fn normalize(text: &str, options: JsValue) -> Result<String, JsValue> {
     intone::normalize(text, &opts).map_err(js_err)
 }
 
+/// Like `normalize`, but return `{ text, spans }`, where `spans` tells which part of the original
+/// text each word came from. Offsets work with `String.prototype.slice`.
+#[wasm_bindgen(js_name = normalizeWithSpans)]
+pub fn normalize_with_spans(text: &str, options: JsValue) -> Result<JsValue, JsValue> {
+    let (opts, _) = parse_options(options)?;
+    let norm = intone::normalize_with_spans(text, &opts).map_err(js_err)?;
+    let spans = spans_to_js(norm.spans, &mut js_offsets(text), &norm.text);
+    serde_wasm_bindgen::to_value(&JsNormalized {
+        text: norm.text,
+        spans,
+    })
+    .map_err(js_err)
+}
+
 /// Normalize and split text into TTS-ready chunks with `breakAfter` pause hints.
 #[wasm_bindgen]
 pub fn chunk(text: &str, options: JsValue) -> Result<JsValue, JsValue> {
     let (opts, chunking) = parse_options(options)?;
-    chunks_to_js(intone::chunk(text, chunking, &opts).map_err(js_err)?)
+    let mut raw = chunking.spans.then(|| js_offsets(text));
+    let chunks = intone::chunk(text, chunking, &opts).map_err(js_err)?;
+    chunks_to_js(chunks, raw.as_mut())
 }
 
 /// Incremental LLM-to-TTS streaming chunker (`push`, `flush`, `reset`).
 #[wasm_bindgen]
 pub struct StreamChunker {
     inner: CoreStreamChunker,
+    /// Set if spans are on.
+    raw: Option<Offsets>,
 }
 
 #[wasm_bindgen]
@@ -257,20 +321,25 @@ impl StreamChunker {
     pub fn new(options: JsValue) -> Result<StreamChunker, JsValue> {
         let (opts, chunking) = parse_options(options)?;
         Ok(Self {
+            raw: chunking.spans.then(|| js_offsets("")),
             inner: CoreStreamChunker::new(chunking, opts).map_err(js_err)?,
         })
     }
 
     pub fn push(&mut self, delta: &str) -> Result<JsValue, JsValue> {
-        chunks_to_js(self.inner.push(delta))
+        if let Some(raw) = &mut self.raw {
+            raw.push(delta);
+        }
+        chunks_to_js(self.inner.push(delta), self.raw.as_mut())
     }
 
     pub fn flush(&mut self) -> Result<JsValue, JsValue> {
-        chunks_to_js(self.inner.flush())
+        chunks_to_js(self.inner.flush(), self.raw.as_mut())
     }
 
     pub fn reset(&mut self) {
         self.inner.reset();
+        self.raw = self.raw.take().map(|_| js_offsets(""));
     }
 }
 

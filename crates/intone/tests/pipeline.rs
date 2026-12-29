@@ -1,6 +1,6 @@
 use intone::{
-    chunk, chunk_with, normalize, pos::EnPosTagger, strip_markdown, BreakKind, Chunk, ChunkConfig,
-    Entry, IpaFormat, Lexicon, Markdown, Options, StreamChunker, TagMode, Tags, UnsupportedLanguage,
+    chunk, chunk_with, normalize, normalize_with_spans, pos::EnPosTagger, strip_markdown, BreakKind, Chunk, ChunkConfig,
+    Entry, IpaFormat, Lexicon, Markdown, Options, Span, StreamChunker, TagMode, Tags, UnsupportedLanguage,
 };
 use regex::Regex;
 
@@ -206,6 +206,7 @@ fn auto_language_and_chunking_options() {
             max_chars: 100,
             min_chars: Some(vec![5]),
             abbreviations: vec!["Art.".into(), "q.d.".into()],
+            ..Default::default()
         },
         "en",
     ).unwrap();
@@ -531,4 +532,223 @@ fn expand_false_skips_rule_expansion_but_keeps_pipeline() {
     assert_eq!(texts(&first), ["OK."]);
     let rest = stream.flush();
     assert_eq!(texts(&rest), ["Next is $5."]);
+}
+
+/// `(original, spoken)` for each span, after checking that the offsets are sound.
+fn said<'a>(raw: &'a str, norm: &'a str, spans: &[Span]) -> Vec<(&'a str, &'a str)> {
+    let (mut raw_end, mut norm_end) = (0, 0);
+    spans
+        .iter()
+        .map(|s| {
+            assert!(s.raw_start >= raw_end && s.norm_start >= norm_end, "{spans:?}");
+            (raw_end, norm_end) = (s.raw_end, s.norm_end);
+            assert_eq!(&raw[s.raw_start..s.raw_end], s.raw);
+            (&raw[s.raw_start..s.raw_end], &norm[s.norm_start..s.norm_end])
+        })
+        .collect()
+}
+
+/// Checks the words that normalizing changed. The others must map to themselves.
+fn assert_spans<'a>(raw: &str, opts: impl intone::IntoOptions<'a>, expected: &[(&str, &str)]) {
+    let out = normalize_with_spans(raw, opts).unwrap();
+    let said = said(raw, &out.text, &out.spans);
+    let changed: Vec<_> = said.iter().copied().filter(|(r, n)| r != n).collect();
+    assert_eq!(changed, expected, "{raw} => {}", out.text);
+
+    // No word may be left out.
+    let mut rest = out.text.clone();
+    for s in out.spans.iter().rev() {
+        rest.replace_range(s.norm_start..s.norm_end, "");
+    }
+    assert!(!rest.contains(char::is_alphanumeric), "{raw}: {rest:?} has no span");
+}
+
+#[test]
+fn spans_of_changed_words() {
+    let cents = "forty-two dollars and fifty cents";
+    // The "and" after a price isn't the one inside it.
+    assert_spans("I paid $42.50 and left.", "en", &[("$42.50", cents)]);
+    // Spoken in a different order than written, so there is no boundary inside.
+    assert_spans(
+        "It cost $42 million last year.",
+        "en",
+        &[("$42 million", "forty-two million dollars")],
+    );
+    assert_spans(
+        "Stojí 42,50 Kč a 3 kg.",
+        "cs",
+        &[("42,50 Kč", "čtyřicet dvě korun padesát"), ("3", "tři"), ("kg", "kilogramy")],
+    );
+    assert_spans(
+        "🚀 Dr. Chen & 3 others left on 12/28/2026.",
+        "en",
+        &[
+            ("Dr.", "Doctor"),
+            ("3", "three"),
+            ("12/28/2026", "December twenty-eighth, twenty twenty-six"),
+        ],
+    );
+    assert_spans(
+        "Он заплатил 42 руб. и ушёл.",
+        "ru",
+        &[("42", "сорок два"), ("руб.", "рубля")],
+    );
+    assert_spans("Prix : 2 000 €.", "fr", &[("2 000 €", "deux mille euros")]);
+    assert_spans("El 15.º cuesta 50€.", "es", &[
+        ("15.º", "décimo quinto"),
+        ("50€", "cincuenta euros"),
+    ]);
+}
+
+#[test]
+fn spans_without_spaces_and_with_combining_marks() {
+    assert_spans(
+        "ราคา 500 บาทที่ร้านนี้ 12% วันนี้",
+        "th",
+        &[("500", "ห้าร้อย"), ("12%", "สิบสองเปอร์เซ็นต์")],
+    );
+    assert_spans(
+        "我花了¥42.50，增长12.5%。",
+        "zh",
+        &[("¥42.50", "四十二点五零元"), ("12.5%", "百分之十二点五")],
+    );
+    // The accent is a separate character and must not be cut off.
+    assert_spans(
+        "Rene\u{301} paid $5.",
+        "en",
+        &[("Rene\u{301}", "René"), ("$5", "five dollars")],
+    );
+}
+
+#[test]
+fn spans_point_past_markup() {
+    let opts = Options {
+        markdown: Markdown::Strip,
+        tags: Tags {
+            parenthesized: TagMode::Strip,
+            ..Default::default()
+        },
+        lexicon: Lexicon::from([
+            ("kubectl", Entry::respell("kube control")),
+            ("Pokka", Entry::ipa("pˈoʊkə")),
+        ]),
+        ..Options::new("en")
+    };
+    // The code block's own "is $5" must not be mistaken for the sentence's.
+    assert_spans(
+        "# Run\n```\nis $5\n```\n**kubectl** (sighs) is $5 in [2 docs](https://x.com/2) for Pokka.",
+        &opts,
+        &[
+            ("kubectl", "kube control"),
+            ("$5", "five dollars"),
+            ("2", "two"),
+            ("Pokka", "[Pokka](/pˈoʊkə/)"),
+        ],
+    );
+    // Kept tags aren't words.
+    let raw = "[clears throat] Wait <break time=\"500ms\"/> 5 minutes.";
+    let out = normalize_with_spans(raw, "en").unwrap();
+    assert_eq!(
+        said(raw, &out.text, &out.spans),
+        [("Wait", "Wait"), ("5", "five"), ("minutes", "minutes")]
+    );
+}
+
+#[test]
+fn spans_of_long_text_take_linear_time() {
+    let raw = "Dr. Smith paid $42.50 for lunch on Friday and left. ".repeat(4_000);
+    let start = std::time::Instant::now();
+    let out = normalize_with_spans(&raw, "en").unwrap();
+    assert_eq!(out.spans.len(), 40_000);
+    // It takes a tenth of a second when optimized. Comparing every pair of words took minutes.
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+#[test]
+fn chunks_and_streams_carry_spans() {
+    let raw = "Hi, Dr. Chen. It cost  $42 million\nin 2026.\n\nThe **2nd** one is free.";
+    let opts = Options {
+        markdown: Markdown::Strip,
+        ..Options::new("en")
+    };
+    let config = ChunkConfig {
+        spans: true,
+        ..Default::default()
+    };
+    let chunks = chunk(raw, config.clone(), &opts).unwrap();
+    let texts: Vec<_> = chunks.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Hi, Doctor Chen.",
+            "It cost forty-two million dollars in twenty twenty-six.",
+            "The second one is free.",
+        ]
+    );
+    let price = ("$42 million", "forty-two million dollars");
+    assert_eq!(said(raw, &chunks[0].text, &chunks[0].spans)[1], ("Dr.", "Doctor"));
+    assert_eq!(said(raw, &chunks[1].text, &chunks[1].spans)[2], price);
+    assert_eq!(said(raw, &chunks[2].text, &chunks[2].spans)[1], ("2nd", "second"));
+
+    // Offsets count from the start of the stream, however it was cut up.
+    let mut stream = StreamChunker::new(config, &opts).unwrap();
+    for _ in 0..2 {
+        let mut streamed = Vec::new();
+        for c in raw.chars() {
+            streamed.extend(stream.push(&c.to_string()));
+        }
+        streamed.extend(stream.flush());
+        let words: Vec<_> = streamed.iter().flat_map(|c| said(raw, &c.text, &c.spans)).collect();
+        let whole: Vec<_> = chunks.iter().flat_map(|c| said(raw, &c.text, &c.spans)).collect();
+        assert_eq!(words, whole);
+        stream.reset();
+    }
+
+    // Off by default.
+    assert!(chunk(raw, 280, &opts).unwrap().iter().all(|c| c.spans.is_empty()));
+}
+
+#[test]
+fn a_rewritten_word_too_long_for_one_chunk_is_in_each() {
+    let raw = "Pay $1,234,567.";
+    let config = ChunkConfig {
+        max_chars: 25,
+        spans: true,
+        ..Default::default()
+    };
+    let chunks = chunk(raw, config, "en").unwrap();
+    assert!(chunks.len() > 2, "{chunks:?}");
+    for c in &chunks {
+        let (original, spoken) = *said(raw, &c.text, &c.spans).last().unwrap();
+        assert_eq!(original, "$1,234,567");
+        assert!(c.text.trim_end_matches('.').ends_with(spoken));
+    }
+}
+
+#[test]
+fn an_unchanged_word_too_long_for_one_chunk_is_cut() {
+    let raw = "Oh, abcdefghijklmnopqrstuvwxyz!";
+    let config = ChunkConfig {
+        max_chars: 10,
+        spans: true,
+        ..Default::default()
+    };
+    let chunks = chunk(raw, config, "en").unwrap();
+    let pieces: Vec<_> = chunks.iter().flat_map(|c| said(raw, &c.text, &c.spans)).collect();
+    assert!(pieces.len() > 3, "{pieces:?}");
+    assert!(pieces.iter().all(|(original, spoken)| original == spoken));
+    assert_eq!(
+        pieces[1..].iter().map(|p| p.0).collect::<String>(),
+        "abcdefghijklmnopqrstuvwxyz"
+    );
+}
+
+#[test]
+fn spans_leave_out_what_cleanup_removes() {
+    assert_spans(
+        "Wow🎉! It paid\u{200b} off👩\u{200d}💻, \u{feff}cafe\u{301}🌞.",
+        "en",
+        // The other words are only listed if they differ from the original.
+        &[("cafe\u{301}", "café")],
+    );
 }

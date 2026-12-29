@@ -216,3 +216,80 @@ def test_expand_false_keeps_numbers_and_dates_for_llm_tts():
     stream = intone.StreamChunker(min_chars=0, **opts)
     assert [c["text"] for c in stream.push("OK. Next is $5.")] == ["OK."]
     assert [c["text"] for c in stream.flush()] == ["Next is $5."]
+
+
+def test_normalize_with_spans_and_unicode_char_offsets():
+    raw = "🚀 Dr. Smith spent $42.50 on Dec. 28, 2026 — about 12.5% more!"
+    res = intone.normalize_with_spans(raw, "en")
+    assert res["text"] == intone.normalize(raw, "en")
+    assert [s["raw"] for s in res["spans"]] == [
+        "Dr.",
+        "Smith",
+        "spent",
+        "$42.50",
+        "on",
+        "Dec. 28",
+        "2026",
+        "about",
+        "12.5%",
+        "more",
+    ]
+    for sp in res["spans"]:
+        assert raw[sp["raw_start"] : sp["raw_end"]] == sp["raw"]
+        assert 0 <= sp["norm_start"] < sp["norm_end"] <= len(res["text"])
+
+    by_raw = {s["raw"]: s for s in res["spans"]}
+    assert res["text"][by_raw["Dr."]["norm_start"] : by_raw["Dr."]["norm_end"]] == "Doctor"
+    dollar_norm = res["text"][by_raw["$42.50"]["norm_start"] : by_raw["$42.50"]["norm_end"]]
+    assert "forty-two" in dollar_norm and "cents" in dollar_norm
+
+    # Markdown, stripped tags, lexicon, and CJK/Spanish Unicode indexing
+    md_raw = "Run **kubectl** (sighs) from [docs](https://example.com) at $5!"
+    md_res = intone.normalize_with_spans(
+        md_raw,
+        "en",
+        markdown="strip",
+        tags={"parenthesized": "strip"},
+        lexicon={"kubectl": "kube control"},
+    )
+    assert [s["raw"] for s in md_res["spans"]] == ["Run", "kubectl", "from", "docs", "at", "$5"]
+    for sp in md_res["spans"]:
+        assert md_raw[sp["raw_start"] : sp["raw_end"]] == sp["raw"]
+    kc = next(s for s in md_res["spans"] if s["raw"] == "kubectl")
+    assert md_res["text"][kc["norm_start"] : kc["norm_end"]] == "kube control"
+
+    es_raw = "El 15.º aniversario cuesta 50€ hoy."
+    es_res = intone.normalize_with_spans(es_raw, "es")
+    assert [s["raw"] for s in es_res["spans"]] == ["El", "15.º", "aniversario", "cuesta", "50€", "hoy"]
+    for sp in es_res["spans"]:
+        assert es_raw[sp["raw_start"] : sp["raw_end"]] == sp["raw"]
+
+    with pytest.raises(ValueError, match="Unsupported language"):
+        intone.normalize_with_spans("$5", "english")
+
+
+def test_chunk_and_stream_spans_use_character_offsets_into_the_whole_input():
+    raw = "🚀 Hi, Dr. Chen. 🚀 It cost $42 million."
+
+    def words(chunks):
+        for c in chunks:
+            for s in c["spans"]:
+                assert raw[s["raw_start"] : s["raw_end"]] == s["raw"]
+                yield s["raw"], c["text"][s["norm_start"] : s["norm_end"]]
+
+    expected = [
+        ("Hi", "Hi"),
+        ("Dr.", "Doctor"),
+        ("Chen", "Chen"),
+        ("It", "It"),
+        ("cost", "cost"),
+        ("$42 million", "forty-two million dollars"),
+    ]
+    assert list(words(intone.chunk(raw, spans=True))) == expected
+
+    stream = intone.StreamChunker(spans=True, min_chars=0)
+    for _ in range(2):
+        chunks = [c for ch in raw for c in stream.push(ch)] + stream.flush()
+        assert list(words(chunks)) == expected
+        stream.reset()
+    assert "spans" not in intone.chunk(raw)[0]

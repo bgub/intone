@@ -3,7 +3,7 @@
 
 use crate::normalizer::common::collapse_ws;
 use regex::{Captures, Regex};
-use std::borrow::Cow;
+use std::ops::Range;
 use std::str::FromStr;
 
 /// How Markdown syntax is handled before text normalization.
@@ -99,6 +99,17 @@ impl Tags {
             (TagPreset::AngleTags, self.angle_tags),
             (TagPreset::Parenthesized, self.parenthesized),
         ]
+    }
+
+    /// If a tag that isn't treated as text starts at `pos`, return where it ends and its mode.
+    pub(crate) fn match_at(&self, text: &str, pos: usize) -> Option<(usize, TagMode)> {
+        if !matches!(text.as_bytes()[pos], b'<' | b'[' | b'(') {
+            return None;
+        }
+        self.rules().into_iter().find_map(|(preset, mode)| {
+            let end = (mode != TagMode::Text).then(|| match_preset_at(text, pos, preset))??;
+            Some((end, mode))
+        })
     }
 
     /// Set a mode by field name, for the language bindings.
@@ -286,11 +297,74 @@ fn is_inline_ipa_target(target: &str) -> bool {
         && !target[1..target.len() - 1].contains(['/', '\n'])
 }
 
-fn strip_code_fences(text: &str) -> Cow<'_, str> {
-    if !text.contains("```") {
-        return Cow::Borrowed(text);
+/// What is left of a text after deleting parts of it, remembering where each piece came from.
+#[derive(Debug, Default)]
+pub(crate) struct Stripped {
+    pub(crate) text: String,
+    /// `(start in text, start in the source)` of each unbroken piece.
+    pieces: Vec<(usize, usize)>,
+}
+
+impl Stripped {
+    pub(crate) fn unchanged(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            pieces: vec![(0, 0)],
+        }
     }
-    let mut out = String::with_capacity(text.len());
+
+    fn keep(&mut self, source: &str, range: Range<usize>) {
+        let unbroken = self
+            .pieces
+            .last()
+            .is_some_and(|(at, from)| from + (self.text.len() - at) == range.start);
+        if !unbroken {
+            self.pieces.push((self.text.len(), range.start));
+        }
+        self.text.push_str(&source[range]);
+    }
+
+    /// Where the byte at `pos` came from.
+    fn source(&self, pos: usize) -> usize {
+        let i = self.pieces.partition_point(|(at, _)| *at <= pos);
+        match i.checked_sub(1) {
+            Some(i) => self.pieces[i].1 + (pos - self.pieces[i].0),
+            None => pos,
+        }
+    }
+
+    /// The part of the source that `range` of the text came from.
+    pub(crate) fn source_range(&self, range: Range<usize>) -> Range<usize> {
+        let last = self.text[range.clone()].chars().next_back().map_or(0, char::len_utf8);
+        self.source(range.start)..self.source(range.end - last) + last
+    }
+
+    /// Apply a second round of stripping that ran on `self.text`.
+    fn then(self, next: Stripped) -> Self {
+        let mut pieces = Vec::with_capacity(self.pieces.len() + next.pieces.len());
+        for (i, &(at, from)) in next.pieces.iter().enumerate() {
+            let end = next.pieces.get(i + 1).map_or(next.text.len(), |p| p.0);
+            pieces.push((at, self.source(from)));
+            let inner = self.pieces.partition_point(|p| p.0 <= from);
+            pieces.extend(
+                self.pieces[inner..]
+                    .iter()
+                    .map(|p| (at + p.0 - from, p.1))
+                    .take_while(|p| p.0 < end),
+            );
+        }
+        Self {
+            text: next.text,
+            pieces,
+        }
+    }
+}
+
+fn strip_code_fences(text: &str) -> Option<Stripped> {
+    if !text.contains("```") {
+        return None;
+    }
+    let mut out = Stripped::default();
     let mut i = 0usize;
     let bytes = text.as_bytes();
     while i < bytes.len() {
@@ -298,24 +372,25 @@ fn strip_code_fences(text: &str) -> Cow<'_, str> {
             if let Some(nl_rel) = text[i + 3..].find('\n') {
                 let body_start = i + 3 + nl_rel + 1;
                 if let Some(close_rel) = text[body_start..].find("```") {
-                    out.push(' ');
+                    out.pieces.push((out.text.len(), i));
+                    out.text.push(' ');
                     i = body_start + close_rel + 3;
                     continue;
                 }
             }
         }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        let end = i + text[i..].chars().next().unwrap().len_utf8();
+        out.keep(text, i..end);
+        i = end;
     }
-    Cow::Owned(out)
+    Some(out)
 }
 
-fn strip_links_and_images(text: &str) -> Cow<'_, str> {
+fn strip_links_and_images(text: &str) -> Option<Stripped> {
     if !text.contains("](") {
-        return Cow::Borrowed(text);
+        return None;
     }
-    let mut out = String::with_capacity(text.len());
+    let mut out = Stripped::default();
     let bytes = text.as_bytes();
     let n = bytes.len();
     let mut i = 0usize;
@@ -332,9 +407,9 @@ fn strip_links_and_images(text: &str) -> Cow<'_, str> {
                         let label = &text[open + 1..rb];
                         let target = &text[rb + 2..rp];
                         if !is_img && !label.is_empty() && is_inline_ipa_target(target) {
-                            out.push_str(&text[i..=rp]);
+                            out.keep(text, i..rp + 1);
                         } else {
-                            out.push_str(label);
+                            out.keep(text, open + 1..rb);
                         }
                         i = rp + 1;
                         continue;
@@ -342,11 +417,11 @@ fn strip_links_and_images(text: &str) -> Cow<'_, str> {
                 }
             }
         }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        let end = i + text[i..].chars().next().unwrap().len_utf8();
+        out.keep(text, i..end);
+        i = end;
     }
-    Cow::Owned(out)
+    Some(out)
 }
 
 fn is_hr_line(line: &str) -> bool {
@@ -361,7 +436,7 @@ fn is_hr_line(line: &str) -> bool {
     count >= 3
 }
 
-fn strip_line_prefixes(text: &str) -> Cow<'_, str> {
+fn strip_line_prefixes(text: &str) -> Option<Stripped> {
     let first_non_ws = text.trim_start_matches([' ', '\t']).as_bytes().first().copied();
     let needs_scan = text.contains('\n')
         || matches!(
@@ -369,13 +444,16 @@ fn strip_line_prefixes(text: &str) -> Cow<'_, str> {
             Some(b'#' | b'>' | b'-' | b'*' | b'+' | b'_' | 0xE2)
         );
     if !needs_scan {
-        return Cow::Borrowed(text);
+        return None;
     }
-    let mut out = String::with_capacity(text.len());
-    for (li, line) in text.split('\n').enumerate() {
-        if li > 0 {
-            out.push('\n');
+    let mut out = Stripped::default();
+    let mut next = 0;
+    for line in text.split('\n') {
+        if next > 0 {
+            out.keep(text, next - 1..next);
         }
+        let line_end = next + line.len();
+        next = line_end + 1;
         if is_hr_line(line) {
             continue;
         }
@@ -403,26 +481,26 @@ fn strip_line_prefixes(text: &str) -> Cow<'_, str> {
                 rest = after.trim_start_matches(ws);
             }
         }
-        out.push_str(rest);
+        out.keep(text, line_end - rest.len()..line_end);
     }
-    Cow::Owned(out)
+    Some(out)
 }
 
-fn strip_delim_pair<'a>(
-    text: &'a str,
+fn strip_delim_pair(
+    text: &str,
     delim: &str,
     word_bounded: bool,
     single_line: bool,
-) -> Cow<'a, str> {
+) -> Option<Stripped> {
     if !text.contains(delim) {
-        return Cow::Borrowed(text);
+        return None;
     }
     let dlen = delim.len();
     let dbyte = delim.as_bytes()[0];
     let is_code = dbyte == b'`';
     let bytes = text.as_bytes();
     let n = bytes.len();
-    let mut out = String::with_capacity(n);
+    let mut out = Stripped::default();
     let mut i = 0usize;
     while i < n {
         if i + dlen <= n && &bytes[i..i + dlen] == delim.as_bytes() {
@@ -448,7 +526,7 @@ fn strip_delim_pair<'a>(
                                 .next()
                                 .is_none_or(|c| !c.is_alphanumeric() && c != '_');
                         if no_nl && end_ok && right_ok {
-                            out.push_str(inner);
+                            out.keep(text, i + dlen..close);
                             i = close + dlen;
                             continue;
                         }
@@ -456,33 +534,46 @@ fn strip_delim_pair<'a>(
                 }
             }
         }
-        let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        let end = i + text[i..].chars().next().unwrap().len_utf8();
+        out.keep(text, i..end);
+        i = end;
     }
-    Cow::Owned(out)
+    Some(out)
 }
 
 /// Strip Markdown formatting into clean prose suitable for TTS normalization,
 /// while preserving `snake_case` identifiers and inline Kokoro/Misaki/Pokka IPA spans (`[word](/ipa/)`).
 pub fn strip_markdown(text: &str) -> String {
+    strip_markdown_traced(text).text
+}
+
+pub(crate) fn strip_markdown_traced(text: &str) -> Stripped {
+    let mut cur = Stripped::unchanged(text);
     if !text.bytes().any(|b| {
         matches!(
             b,
             b'`' | b'[' | b'*' | b'_' | b'~' | b'#' | b'>' | b'-' | b'+' | 0xE2
         )
     }) {
-        return text.to_string();
+        return cur;
     }
-    let s = strip_code_fences(text);
-    let s = strip_links_and_images(&s);
-    let s = strip_delim_pair(&s, "`", false, true);
-    let s = strip_line_prefixes(&s);
-    let s = strip_delim_pair(&s, "**", false, false);
-    let s = strip_delim_pair(&s, "__", false, false);
-    let s = strip_delim_pair(&s, "~~", false, false);
-    let s = strip_delim_pair(&s, "*", false, true);
-    strip_delim_pair(&s, "_", true, true).into_owned()
+    let passes: [fn(&str) -> Option<Stripped>; 9] = [
+        strip_code_fences,
+        strip_links_and_images,
+        |s| strip_delim_pair(s, "`", false, true),
+        strip_line_prefixes,
+        |s| strip_delim_pair(s, "**", false, false),
+        |s| strip_delim_pair(s, "__", false, false),
+        |s| strip_delim_pair(s, "~~", false, false),
+        |s| strip_delim_pair(s, "*", false, true),
+        |s| strip_delim_pair(s, "_", true, true),
+    ];
+    for pass in passes {
+        if let Some(next) = pass(&cur.text) {
+            cur = cur.then(next);
+        }
+    }
+    cur
 }
 
 #[inline]
@@ -503,6 +594,18 @@ fn is_ssml_tag_name(name: &str) -> bool {
             | "lang"
             | "mark"
     )
+}
+
+/// If an inline `[word](/ipa/)` span starts at `pos`, return where it ends.
+pub(crate) fn match_inline_ipa_at(text: &str, pos: usize) -> Option<usize> {
+    if text.as_bytes()[pos] != b'[' {
+        return None;
+    }
+    let label_end = pos + 1 + text[pos + 1..].find(']')?;
+    let target = text[label_end + 1..].strip_prefix('(')?;
+    let target = &target[..target.find(')')?];
+    (label_end > pos + 1 && is_inline_ipa_target(target))
+        .then_some(label_end + 2 + target.len() + 1)
 }
 
 fn match_preset_at(text: &str, pos: usize, preset: TagPreset) -> Option<usize> {
@@ -668,27 +771,14 @@ impl Stash {
         if !text.contains("](/") {
             return text.to_string();
         }
-        let bytes = text.as_bytes();
-        let n = bytes.len();
-        let mut out = String::with_capacity(n);
+        let mut out = String::with_capacity(text.len());
         let mut i = 0usize;
-        while i < n {
-            if bytes[i] == b'[' {
-                if let Some(rb_rel) = text[i + 1..].find(']') {
-                    let rb = i + 1 + rb_rel;
-                    if rb + 2 < n && bytes[rb + 1] == b'(' && bytes[rb + 2] == b'/' {
-                        if let Some(rp_rel) = text[rb + 3..].find(')') {
-                            let rp = rb + 3 + rp_rel;
-                            if rb > i + 1 && is_inline_ipa_target(&text[rb + 2..rp]) {
-                                let sentinel =
-                                    self.push(StashedItem::Literal(text[i..=rp].to_string()));
-                                out.push_str(&sentinel);
-                                i = rp + 1;
-                                continue;
-                            }
-                        }
-                    }
-                }
+        while i < text.len() {
+            if let Some(end) = match_inline_ipa_at(text, i) {
+                let sentinel = self.push(StashedItem::Literal(text[i..end].to_string()));
+                out.push_str(&sentinel);
+                i = end;
+                continue;
             }
             let ch = text[i..].chars().next().unwrap();
             out.push(ch);

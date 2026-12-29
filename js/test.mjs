@@ -8,6 +8,7 @@ import {
   isSupportedLanguage,
   loadEnPosTagger,
   normalize,
+  normalizeWithSpans,
   posTag,
   spokenLen,
   StreamChunker,
@@ -260,11 +261,99 @@ test("invalid options reject cleanly", () => {
   assert.throws(() => normalize("hi", { lexicon: { a: { spoken: "b", case_sensitive: true } } }));
 });
 
+test("normalizeWithSpans maps raw words to normalized spans with UTF-16 offsets", () => {
+  const raw = "🚀 Dr. Smith spent $42.50 on Dec. 28, 2026 — about 12.5% more!";
+  const res = normalizeWithSpans(raw, "en");
+  assert.equal(res.text, normalize(raw, "en"));
+  assert.deepEqual(
+    res.spans.map((s) => s.raw),
+    ["Dr.", "Smith", "spent", "$42.50", "on", "Dec. 28", "2026", "about", "12.5%", "more"],
+  );
+  for (const sp of res.spans) {
+    assert.equal(raw.slice(sp.rawStart, sp.rawEnd), sp.raw);
+    assert.ok(sp.normStart >= 0 && sp.normStart < sp.normEnd && sp.normEnd <= res.text.length);
+  }
+  const dr = res.spans.find((s) => s.raw === "Dr.");
+  assert.equal(res.text.slice(dr.normStart, dr.normEnd), "Doctor");
+  const dollar = res.spans.find((s) => s.raw === "$42.50");
+  const dollarNorm = res.text.slice(dollar.normStart, dollar.normEnd);
+  assert.ok(dollarNorm.includes("forty-two") && dollarNorm.includes("cents"), dollarNorm);
+
+  // Markdown + stripped tags + lexicon
+  const mdRaw = "Run **kubectl** (sighs) from [docs](https://example.com) at $5!";
+  const mdRes = normalizeWithSpans(mdRaw, {
+    lang: "en",
+    markdown: "strip",
+    tags: { parenthesized: "strip" },
+    lexicon: { kubectl: "kube control" },
+  });
+  assert.deepEqual(
+    mdRes.spans.map((s) => s.raw),
+    ["Run", "kubectl", "from", "docs", "at", "$5"],
+  );
+  for (const sp of mdRes.spans) {
+    assert.equal(mdRaw.slice(sp.rawStart, sp.rawEnd), sp.raw);
+  }
+  const kc = mdRes.spans.find((s) => s.raw === "kubectl");
+  assert.equal(mdRes.text.slice(kc.normStart, kc.normEnd), "kube control");
+
+  // Spanish & CJK UTF-16 offsets
+  const esRaw = "El 15.º aniversario cuesta 50€ hoy.";
+  const esRes = normalizeWithSpans(esRaw, "es");
+  assert.deepEqual(
+    esRes.spans.map((s) => s.raw),
+    ["El", "15.º", "aniversario", "cuesta", "50€", "hoy"],
+  );
+  for (const sp of esRes.spans) {
+    assert.equal(esRaw.slice(sp.rawStart, sp.rawEnd), sp.raw);
+  }
+
+  assert.throws(() => normalizeWithSpans("$5", "english"), /Unsupported language/);
+});
+
+test("chunk and StreamChunker spans use UTF-16 offsets into the whole input", () => {
+  const raw = "🚀 Hi, Dr. Chen. 🚀 It cost $42 million.";
+  const words = (chunks) =>
+    chunks.flatMap((c) =>
+      c.spans.map((s) => {
+        assert.equal(raw.slice(s.rawStart, s.rawEnd), s.raw);
+        return [s.raw, c.text.slice(s.normStart, s.normEnd)];
+      }),
+    );
+  const expected = [
+    ["Hi", "Hi"],
+    ["Dr.", "Doctor"],
+    ["Chen", "Chen"],
+    ["It", "It"],
+    ["cost", "cost"],
+    ["$42 million", "forty-two million dollars"],
+  ];
+  assert.deepEqual(words(chunk(raw, { spans: true })), expected);
+
+  const stream = new StreamChunker({ spans: true, minChars: 0 });
+  for (let round = 0; round < 2; round++) {
+    const chunks = [...raw].flatMap((c) => stream.push(c));
+    assert.deepEqual(words([...chunks, ...stream.flush()]), expected);
+    stream.reset();
+  }
+  stream.free();
+  assert.equal(chunk(raw)[0].spans, undefined);
+});
+
 test("web entrypoint (dist/web.mjs) initializes and runs normalize, chunk, stream, and POS tagger", async () => {
   const wasmBytes = readFileSync(new URL("./dist/wasm/intone_wasm_bg.wasm", import.meta.url));
   await web.default({ module_or_path: wasmBytes });
 
   assert.equal(web.normalize("Dr. Chen paid $5.", "en"), "Doctor Chen paid five dollars.");
+  const webSpans = web.normalizeWithSpans("🚀 Dr. Chen paid $5.", "en");
+  assert.equal(webSpans.text, "Doctor Chen paid five dollars.");
+  assert.deepEqual(
+    webSpans.spans.map((s) => s.raw),
+    ["Dr.", "Chen", "paid", "$5"],
+  );
+  for (const sp of webSpans.spans) {
+    assert.equal("🚀 Dr. Chen paid $5.".slice(sp.rawStart, sp.rawEnd), sp.raw);
+  }
   assert.deepEqual(web.chunk("See Art. 5. Done.", { lang: "en", abbreviations: ["Art."] }), [
     { text: "See Art. five.", breakAfter: "sentence" },
     { text: "Done.", breakAfter: "none" },

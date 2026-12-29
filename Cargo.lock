@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "intone"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "regex",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "intone-py"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "intone",
  "pyo3",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "intone-wasm"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "intone",
  "regex",

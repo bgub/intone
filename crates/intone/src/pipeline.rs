@@ -1,12 +1,16 @@
 //! Plain-data [`Options`] and functional TTS pipeline entrypoints ([`normalize`],
 //! [`chunk`], [`chunk_with`]).
 
-use crate::chunking::{split, split_paragraphs, split_spoken, Chunk, ChunkConfig};
+use crate::chunking::{paragraph_ranges, split, spoken_len, unwrap_lines, Chunk, ChunkConfig};
 use crate::language::{Locale, UnsupportedLanguage};
-use crate::markup::{strip_markdown, IpaFormat, Lexicon, Markdown, Stash, Tags};
+use crate::markup::{
+    strip_markdown, strip_markdown_traced, IpaFormat, Lexicon, Markdown, Stash, Stripped, Tags,
+};
 use crate::normalizer::{clean, normalize_core};
+use crate::spans::{self, Normalized, Span};
 use regex::Regex;
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// Plain configuration for [`normalize`], [`chunk`], and [`chunk_with`].
 ///
@@ -134,12 +138,94 @@ pub(crate) fn normalize_as(text: &str, locale: Locale, opts: &Options) -> String
 
 /// Like [`normalize_as`], but keeps blank lines between paragraphs for the chunker.
 pub(crate) fn normalize_paragraphs(text: &str, locale: Locale, opts: &Options) -> String {
-    split_paragraphs(&apply_markdown(text, opts))
+    let text = apply_markdown(text, opts);
+    paragraph_ranges(&text)
         .into_iter()
-        .map(|para| normalize_paragraph(&para, locale, opts))
+        .map(|para| normalize_paragraph(&unwrap_lines(&text[para]), locale, opts))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Input text without its Markdown, ready to be normalized with spans.
+struct Source<'a> {
+    raw: &'a str,
+    prose: Stripped,
+    locale: Locale,
+    opts: &'a Options,
+}
+
+impl<'a> Source<'a> {
+    fn new(raw: &'a str, locale: Locale, opts: &'a Options) -> Self {
+        let prose = match opts.markdown {
+            Markdown::Strip => strip_markdown_traced(raw),
+            Markdown::Keep => Stripped::unchanged(raw),
+        };
+        Self {
+            raw,
+            prose,
+            locale,
+            opts,
+        }
+    }
+
+    /// The spans of `norm`, which is `range` of the prose normalized.
+    fn spans(&self, range: Range<usize>, norm: &str) -> Vec<Span> {
+        let mut spans = spans::align(
+            &self.prose.text[range.clone()],
+            norm,
+            &self.opts.tags,
+            &|piece| normalize_paragraph(piece, self.locale, self.opts),
+            &|piece| clean(piece, self.locale.lang),
+        );
+        for span in &mut spans {
+            let raw = self
+                .prose
+                .source_range(range.start + span.raw_start..range.start + span.raw_end);
+            span.raw = self.raw[raw.clone()].to_string();
+            (span.raw_start, span.raw_end) = (raw.start, raw.end);
+        }
+        spans
+    }
+}
+
+/// Like [`normalize_as`], but with spans.
+pub(crate) fn normalize_traced(text: &str, locale: Locale, opts: &Options) -> Normalized {
+    let source = Source::new(text, locale, opts);
+    let text = normalize_paragraph(&source.prose.text, locale, opts);
+    let spans = source.spans(0..source.prose.text.len(), &text);
+    Normalized { text, spans }
+}
+
+/// Like [`normalize_paragraphs`], but with spans.
+pub(crate) fn normalize_paragraphs_traced(
+    text: &str,
+    locale: Locale,
+    opts: &Options,
+) -> Normalized {
+    let source = Source::new(text, locale, opts);
+    let mut out = Normalized {
+        text: String::new(),
+        spans: Vec::new(),
+    };
+    for para in paragraph_ranges(&source.prose.text) {
+        let norm = normalize_paragraph(&unwrap_lines(&source.prose.text[para.clone()]), locale, opts);
+        if norm.is_empty() {
+            continue;
+        }
+        if !out.text.is_empty() {
+            out.text.push_str("\n\n");
+        }
+        let start = out.text.len();
+        out.spans
+            .extend(source.spans(para, &norm).into_iter().map(|span| Span {
+                norm_start: start + span.norm_start,
+                norm_end: start + span.norm_end,
+                ..span
+            }));
+        out.text.push_str(&norm);
+    }
+    out
 }
 
 /// Normalize `text` into clean spoken prose ready for TTS.
@@ -154,6 +240,26 @@ pub fn normalize<'a>(
     Ok(normalize_as(text, locale, &opts))
 }
 
+/// Like [`normalize`], and also report which part of `text` each word came from, so that word
+/// timings from a TTS model can highlight the original text.
+///
+/// ```
+/// let out = intone::normalize_with_spans("Dr. Chen paid $42 million.", "en")?;
+/// assert_eq!(out.text, "Doctor Chen paid forty-two million dollars.");
+/// let price = out.spans.last().unwrap();
+/// assert_eq!(price.raw, "$42 million");
+/// assert_eq!(&out.text[price.norm_start..price.norm_end], "forty-two million dollars");
+/// # Ok::<_, intone::UnsupportedLanguage>(())
+/// ```
+pub fn normalize_with_spans<'a>(
+    text: &str,
+    options: impl IntoOptions<'a>,
+) -> Result<Normalized, UnsupportedLanguage> {
+    let opts = options.into_options();
+    let locale = Locale::resolve(&opts.lang, text)?;
+    Ok(normalize_traced(text, locale, &opts))
+}
+
 /// Normalize `text` and split it into TTS-ready [`Chunk`]s, protecting abbreviations, decimals,
 /// inline IPA, tags, and paragraph boundaries.
 ///
@@ -163,14 +269,7 @@ pub fn chunk<'a>(
     config: impl Into<ChunkConfig>,
     options: impl IntoOptions<'a>,
 ) -> Result<Vec<Chunk>, UnsupportedLanguage> {
-    let (cfg, opts) = (config.into(), options.into_options());
-    let locale = Locale::resolve(&opts.lang, text)?;
-    Ok(split_spoken(
-        &normalize_paragraphs(text, locale, &opts),
-        cfg.max_chars,
-        cfg.min_chars.as_deref().unwrap_or_default(),
-        &cfg.abbreviations,
-    ))
+    chunk_with(text, config, options, |s| Ok(spoken_len(s)))
 }
 
 /// Like [`chunk`], but `count` measures length for the `max_chars` and `min_chars` limits, for
@@ -192,11 +291,21 @@ pub fn chunk_with<'a, E: From<UnsupportedLanguage>>(
 ) -> Result<Vec<Chunk>, E> {
     let (cfg, opts) = (config.into(), options.into_options());
     let locale = Locale::resolve(&opts.lang, text)?;
-    split(
-        &normalize_paragraphs(text, locale, &opts),
+    let norm = if cfg.spans {
+        normalize_paragraphs_traced(text, locale, &opts)
+    } else {
+        Normalized {
+            text: normalize_paragraphs(text, locale, &opts),
+            spans: Vec::new(),
+        }
+    };
+    let mut chunks = split(
+        &norm.text,
         cfg.max_chars,
         cfg.min_chars.as_deref().unwrap_or_default(),
         &cfg.abbreviations,
         count,
-    )
+    )?;
+    spans::distribute(&norm.spans, &norm.text, &mut chunks);
+    Ok(chunks)
 }

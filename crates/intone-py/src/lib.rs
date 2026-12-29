@@ -2,7 +2,7 @@
 
 use intone::{
     pos::EnPosTagger as CorePosTagger, ChunkConfig, Entry, IpaFormat, Lexicon, Markdown, Options,
-    StreamChunker as CoreStreamChunker, TagMode, UnsupportedLanguage,
+    Offsets, StreamChunker as CoreStreamChunker, TagMode, UnsupportedLanguage,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -119,6 +119,7 @@ fn build_chunk_config(
     max_chars: usize,
     min_chars: Option<MinChars>,
     abbreviations: Option<Vec<String>>,
+    spans: bool,
 ) -> ChunkConfig {
     ChunkConfig {
         max_chars,
@@ -127,13 +128,22 @@ fn build_chunk_config(
             MinChars::Ramp(ramp) => ramp,
         }),
         abbreviations: abbreviations.unwrap_or_default(),
+        spans,
     }
 }
 
-fn chunks_to_py<'py>(py: Python<'py>, chunks: Vec<intone::Chunk>) -> PyResult<Bound<'py, PyList>> {
+/// `raw` is set if the caller asked for spans.
+fn chunks_to_py<'py>(
+    py: Python<'py>,
+    chunks: Vec<intone::Chunk>,
+    mut raw: Option<&mut Offsets>,
+) -> PyResult<Bound<'py, PyList>> {
     let out = PyList::empty(py);
     for ch in chunks {
         let d = PyDict::new(py);
+        if let Some(raw) = raw.as_mut() {
+            d.set_item("spans", spans_to_py(py, ch.spans, raw, &ch.text)?)?;
+        }
         d.set_item("text", ch.text)?;
         d.set_item("break_after", ch.break_after.as_str())?;
         out.append(d)?;
@@ -147,6 +157,31 @@ fn tag_text_owned(tagger: &CorePosTagger, text: &str) -> Vec<(String, String)> {
         .into_iter()
         .map(|(w, t)| (w.to_string(), t.to_string()))
         .collect()
+}
+
+/// Offsets into `text` as Python counts them, in characters.
+fn py_offsets(text: impl Into<String>) -> Offsets {
+    Offsets::new(text, |_| 1)
+}
+
+fn spans_to_py<'py>(
+    py: Python<'py>,
+    spans: Vec<intone::Span>,
+    raw: &mut Offsets,
+    norm: &str,
+) -> PyResult<Bound<'py, PyList>> {
+    let mut norm = py_offsets(norm);
+    let out = PyList::empty(py);
+    for span in spans {
+        let d = PyDict::new(py);
+        d.set_item("raw", span.raw)?;
+        d.set_item("raw_start", raw.get(span.raw_start))?;
+        d.set_item("raw_end", raw.get(span.raw_end))?;
+        d.set_item("norm_start", norm.get(span.norm_start))?;
+        d.set_item("norm_end", norm.get(span.norm_end))?;
+        out.append(d)?;
+    }
+    Ok(out)
 }
 
 #[pyfunction]
@@ -189,10 +224,54 @@ fn normalize(
 #[pyfunction]
 #[pyo3(signature = (
     text,
+    lang = "en",
+    *,
+    expand = true,
+    markdown = "keep",
+    tags = None,
+    preserve_patterns = None,
+    lexicon = None,
+    ipa_format = "markdown",
+))]
+#[allow(clippy::too_many_arguments)]
+fn normalize_with_spans<'py>(
+    py: Python<'py>,
+    text: &str,
+    lang: &str,
+    expand: bool,
+    markdown: &str,
+    tags: Option<HashMap<String, String>>,
+    preserve_patterns: Option<Vec<String>>,
+    lexicon: Option<&Bound<'_, PyAny>>,
+    ipa_format: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let opts = build_options(
+        lang,
+        expand,
+        markdown,
+        tags,
+        preserve_patterns,
+        lexicon,
+        ipa_format,
+    )?;
+    let norm = py
+        .allow_threads(|| intone::normalize_with_spans(text, &opts))
+        .map_err(lang_error)?;
+    let spans = spans_to_py(py, norm.spans, &mut py_offsets(text), &norm.text)?;
+    let out = PyDict::new(py);
+    out.set_item("text", norm.text)?;
+    out.set_item("spans", spans)?;
+    Ok(out)
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    text,
     max_chars = 280,
     *,
     min_chars = None,
     abbreviations = None,
+    spans = false,
     lang = "en",
     expand = true,
     markdown = "keep",
@@ -208,6 +287,7 @@ fn chunk<'py>(
     max_chars: usize,
     min_chars: Option<MinChars>,
     abbreviations: Option<Vec<String>>,
+    spans: bool,
     lang: &str,
     expand: bool,
     markdown: &str,
@@ -225,17 +305,20 @@ fn chunk<'py>(
         lexicon,
         ipa_format,
     )?;
-    let cfg = build_chunk_config(max_chars, min_chars, abbreviations);
+    let cfg = build_chunk_config(max_chars, min_chars, abbreviations, spans);
     let chunks = py
         .allow_threads(|| intone::chunk(text, cfg, &opts))
         .map_err(lang_error)?;
-    chunks_to_py(py, chunks)
+    let mut raw = spans.then(|| py_offsets(text));
+    chunks_to_py(py, chunks, raw.as_mut())
 }
 
 /// Stateful incremental LLM-to-TTS streaming chunker (`push(delta)` / `flush()` / `reset()`).
 #[pyclass(name = "StreamChunker")]
 struct PyStreamChunker {
     inner: CoreStreamChunker,
+    /// Set if spans are on.
+    raw: Option<Offsets>,
 }
 
 #[pymethods]
@@ -247,6 +330,7 @@ impl PyStreamChunker {
         max_chars = 280,
         min_chars = None,
         abbreviations = None,
+        spans = false,
         expand = true,
         markdown = "keep",
         tags = None,
@@ -260,6 +344,7 @@ impl PyStreamChunker {
         max_chars: usize,
         min_chars: Option<MinChars>,
         abbreviations: Option<Vec<String>>,
+        spans: bool,
         expand: bool,
         markdown: &str,
         tags: Option<HashMap<String, String>>,
@@ -276,24 +361,29 @@ impl PyStreamChunker {
             lexicon,
             ipa_format,
         )?;
-        let cfg = build_chunk_config(max_chars, min_chars, abbreviations);
+        let cfg = build_chunk_config(max_chars, min_chars, abbreviations, spans);
         Ok(Self {
+            raw: spans.then(|| py_offsets("")),
             inner: CoreStreamChunker::new(cfg, opts).map_err(lang_error)?,
         })
     }
 
     fn push<'py>(&mut self, py: Python<'py>, delta: &str) -> PyResult<Bound<'py, PyList>> {
+        if let Some(raw) = &mut self.raw {
+            raw.push(delta);
+        }
         let chunks = self.inner.push(delta);
-        chunks_to_py(py, chunks)
+        chunks_to_py(py, chunks, self.raw.as_mut())
     }
 
     fn flush<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let chunks = self.inner.flush();
-        chunks_to_py(py, chunks)
+        chunks_to_py(py, chunks, self.raw.as_mut())
     }
 
     fn reset(&mut self) {
         self.inner.reset();
+        self.raw = self.raw.take().map(|_| py_offsets(""));
     }
 }
 
@@ -394,6 +484,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStreamChunker>()?;
     m.add_class::<PyEnPosTagger>()?;
     m.add_function(wrap_pyfunction!(normalize, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_with_spans, m)?)?;
     m.add_function(wrap_pyfunction!(chunk, m)?)?;
     m.add_function(wrap_pyfunction!(pos_tag, m)?)?;
     m.add_function(wrap_pyfunction!(detect_language, m)?)?;
